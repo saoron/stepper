@@ -13,6 +13,7 @@ pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 pub const FLAG_HIDDEN: u32 = 1;
 pub const FLAG_SELECTED: u32 = 2;
+pub const FLAG_HOVER: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -65,6 +66,8 @@ struct Globals {
     sel_color: [f32; 4],
     bg_top: [f32; 4],
     bg_bottom: [f32; 4],
+    /// x: explode amount (scales the per-object offsets).
+    explode: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -419,14 +422,17 @@ pub struct Style {
     pub edges: bool,
     pub background_top: [f32; 3],
     pub background_bottom: [f32; 3],
+    /// Explode amount, 0..1: scales the offsets given to `set_offsets`.
+    pub explode: f32,
 }
 
 impl Default for Style {
     fn default() -> Self {
         Style {
             edges: true,
-            background_top: [0.42, 0.47, 0.55],
-            background_bottom: [0.86, 0.88, 0.91],
+            background_top: crate::brand::BG_TOP,
+            background_bottom: crate::brand::BG_BOTTOM,
+            explode: 0.0,
         }
     }
 }
@@ -436,6 +442,8 @@ pub struct Renderer {
     pick_globals: wgpu::Buffer,
     flags: wgpu::Buffer,
     flags_cap: u64,
+    offsets: wgpu::Buffer,
+    offsets_cap: u64,
     bgl: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     pick_bind: wgpu::BindGroup,
@@ -479,7 +487,9 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let flags_cap = 1024u64;
-        let flags = Self::flags_buffer(device, flags_cap);
+        let flags = Self::storage_buffer(device, "flags", flags_cap * 4);
+        let offsets_cap = 1024u64;
+        let offsets = Self::storage_buffer(device, "offsets", offsets_cap * 16);
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
             entries: &[
@@ -503,9 +513,20 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
-        let (bind, pick_bind) = Self::bind_groups(device, &bgl, &globals, &pick_globals, &flags);
+        let (bind, pick_bind) =
+            Self::bind_groups(device, &bgl, &globals, &pick_globals, &flags, &offsets);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&bgl)],
@@ -681,6 +702,8 @@ impl Renderer {
             pick_globals,
             flags,
             flags_cap,
+            offsets,
+            offsets_cap,
             bgl,
             bind,
             pick_bind,
@@ -697,10 +720,10 @@ impl Renderer {
         }
     }
 
-    fn flags_buffer(device: &wgpu::Device, n: u64) -> wgpu::Buffer {
+    fn storage_buffer(device: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("flags"),
-            size: n * 4,
+            label: Some(label),
+            size: bytes,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -712,6 +735,7 @@ impl Renderer {
         g: &wgpu::Buffer,
         pg: &wgpu::Buffer,
         flags: &wgpu::Buffer,
+        offsets: &wgpu::Buffer,
     ) -> (wgpu::BindGroup, wgpu::BindGroup) {
         let mk = |u: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -726,10 +750,27 @@ impl Renderer {
                         binding: 1,
                         resource: flags.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: offsets.as_entire_binding(),
+                    },
                 ],
             })
         };
         (mk(g), mk(pg))
+    }
+
+    fn rebind(&mut self, gpu: &Gpu) {
+        let (b, p) = Self::bind_groups(
+            &gpu.device,
+            &self.bgl,
+            &self.globals,
+            &self.pick_globals,
+            &self.flags,
+            &self.offsets,
+        );
+        self.bind = b;
+        self.pick_bind = p;
     }
 
     /// Upload per-object flags (hidden / selected / hover).
@@ -737,20 +778,26 @@ impl Renderer {
         let n = flags.len().max(1) as u64;
         if n > self.flags_cap {
             self.flags_cap = n.next_power_of_two();
-            self.flags = Self::flags_buffer(&gpu.device, self.flags_cap);
-            let (b, p) = Self::bind_groups(
-                &gpu.device,
-                &self.bgl,
-                &self.globals,
-                &self.pick_globals,
-                &self.flags,
-            );
-            self.bind = b;
-            self.pick_bind = p;
+            self.flags = Self::storage_buffer(&gpu.device, "flags", self.flags_cap * 4);
+            self.rebind(gpu);
         }
         if !flags.is_empty() {
             gpu.queue
                 .write_buffer(&self.flags, 0, bytemuck::cast_slice(flags));
+        }
+    }
+
+    /// Upload per-object explode offsets (world units at `Style::explode` = 1).
+    pub fn set_offsets(&mut self, gpu: &Gpu, offsets: &[[f32; 4]]) {
+        let n = offsets.len().max(1) as u64;
+        if n > self.offsets_cap {
+            self.offsets_cap = n.next_power_of_two();
+            self.offsets = Self::storage_buffer(&gpu.device, "offsets", self.offsets_cap * 16);
+            self.rebind(gpu);
+        }
+        if !offsets.is_empty() {
+            gpu.queue
+                .write_buffer(&self.offsets, 0, bytemuck::cast_slice(offsets));
         }
     }
 
@@ -780,9 +827,10 @@ impl Renderer {
                 0.06,
                 0.55,
             ],
-            sel_color: [0.10, 0.45, 1.0, 1.0],
+            sel_color: lin(crate::brand::rgb(crate::brand::SKY)),
             bg_top: lin(style.background_top),
             bg_bottom: lin(style.background_bottom),
+            explode: [style.explode, 0.0, 0.0, 0.0],
         }
     }
 
@@ -996,6 +1044,7 @@ impl Renderer {
         &mut self,
         gpu: &Gpu,
         cam: &Camera,
+        style: &Style,
         px: Vec2,
         viewport: Vec2,
     ) -> Option<(u32, Vec3)> {
@@ -1007,7 +1056,7 @@ impl Renderer {
         let vp = Mat4::from_scale(Vec3::new(viewport.x, viewport.y, 1.0))
             * Mat4::from_translation(Vec3::new(-ndc.x, -ndc.y, 0.0))
             * cam.view_proj();
-        let g = self.globals_for(cam, vp, &Style::default());
+        let g = self.globals_for(cam, vp, style);
         gpu.queue
             .write_buffer(&self.pick_globals, 0, bytemuck::bytes_of(&g));
         let cv = self.pick_color.create_view(&Default::default());

@@ -3,20 +3,90 @@
 //! tens of thousands of nodes cost only the visible rows per frame.
 
 use crate::AppState;
+use crate::brand;
 use crate::camera::View;
-use egui::{Align, Color32, CornerRadius, Layout, RichText, Stroke, Vec2};
+use crate::icons::{self, Icon};
+use egui::{Align, Color32, CornerRadius, Layout, RichText, Stroke, Vec2, vec2};
+use glam::Vec3;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub enum Action {
     Open,
     Fit,
     View(View),
+    /// Look at the model from this world direction (view cube).
+    ViewFrom(Vec3),
+    /// Orbit by a drag in points (view cube).
+    Orbit(Vec2),
     Select(Option<u32>),
     Hide(u32, bool),
+    /// Hide everything except this node.
+    Isolate(u32),
     ShowAll,
+    /// Undo the last hide / isolate / show.
+    Undo,
+    Redo,
+    ExplodeMode,
+    CloseMenu,
     #[allow(dead_code)]
     Quit,
     Redraw,
+}
+
+/// How the explode slider moves parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExplodeMode {
+    /// Away from the assembly centre.
+    #[default]
+    Radial,
+    X,
+    Y,
+    Z,
+}
+
+impl ExplodeMode {
+    const ALL: [ExplodeMode; 4] = [
+        ExplodeMode::Radial,
+        ExplodeMode::X,
+        ExplodeMode::Y,
+        ExplodeMode::Z,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            ExplodeMode::Radial => "Explode in all directions",
+            ExplodeMode::X => "Explode along X",
+            ExplodeMode::Y => "Explode along Y",
+            ExplodeMode::Z => "Explode along Z",
+        }
+    }
+
+    fn short(self) -> &'static str {
+        match self {
+            ExplodeMode::Radial => "All",
+            ExplodeMode::X => "X",
+            ExplodeMode::Y => "Y",
+            ExplodeMode::Z => "Z",
+        }
+    }
+
+    pub fn axis(self) -> Option<Vec3> {
+        match self {
+            ExplodeMode::Radial => None,
+            ExplodeMode::X => Some(Vec3::X),
+            ExplodeMode::Y => Some(Vec3::Y),
+            ExplodeMode::Z => Some(Vec3::Z),
+        }
+    }
+}
+
+/// Right-click menu over the 3D view.
+pub struct ContextMenu {
+    /// Where it opens, in points.
+    pub pos: egui::Pos2,
+    /// The part (or selected assembly) under the cursor, if any.
+    pub node: Option<u32>,
 }
 
 #[derive(Default)]
@@ -27,8 +97,15 @@ pub struct UiState {
     pub filter: String,
     /// Area left for the 3D view after panels, in points.
     pub central: Option<egui::Rect>,
+    pub menu: Option<ContextMenu>,
+    pub explode_mode: ExplodeMode,
+    pub images: brand::Images,
     initialized: bool,
 }
+
+/// Font family for the view cube labels (condensed bold when available).
+const CUBE_FONT: &str = "cube";
+static HAVE_CUBE_FONT: AtomicBool = AtomicBool::new(false);
 
 pub fn setup_style(ctx: &egui::Context) {
     // Native look: use the system UI font (San Francisco) when available;
@@ -45,14 +122,38 @@ pub fn setup_style(ctx: &egui::Context) {
             }],
         });
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf") {
+        use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+        ctx.add_font(FontInsert {
+            name: "DIN Condensed Bold".into(),
+            data: egui::FontData::from_owned(bytes),
+            families: vec![InsertFontFamily {
+                family: egui::FontFamily::Name(CUBE_FONT.into()),
+                priority: FontPriority::Highest,
+            }],
+        });
+        HAVE_CUBE_FONT.store(true, Ordering::Relaxed);
+    }
     ctx.set_visuals(egui::Visuals::light());
     let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = Vec2::new(6.0, 4.0);
     style.spacing.button_padding = Vec2::new(8.0, 3.0);
-    style.visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
-    style.visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
-    style.visuals.widgets.active.corner_radius = CornerRadius::same(5);
-    style.visuals.panel_fill = Color32::from_rgba_unmultiplied(246, 247, 249, 250);
+    style.spacing.slider_rail_height = 4.0;
+    let v = &mut style.visuals;
+    v.widgets.inactive.corner_radius = CornerRadius::same(5);
+    v.widgets.hovered.corner_radius = CornerRadius::same(5);
+    v.widgets.active.corner_radius = CornerRadius::same(5);
+    v.panel_fill = Color32::from_rgba_unmultiplied(245, 247, 250, 250);
+    // Brand: navy text, blue accent (selection, toggles, slider fill).
+    v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(0x2b, 0x34, 0x48);
+    v.widgets.inactive.fg_stroke.color = Color32::from_rgb(0x1a, 0x25, 0x3e);
+    v.widgets.hovered.fg_stroke.color = brand::NAVY;
+    v.widgets.active.fg_stroke.color = brand::NAVY;
+    v.widgets.hovered.bg_stroke.color = brand::BLUE.gamma_multiply(0.6);
+    v.selection.bg_fill = brand::BLUE;
+    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.hyperlink_color = brand::BLUE_DEEP;
     ctx.set_global_style(style);
 }
 
@@ -91,59 +192,108 @@ pub fn draw(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
 
 fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
     egui::Panel::top("toolbar")
-        .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 5)))
+        .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .button("Open…")
-                    .on_hover_text("Open a STEP or Parasolid file (⌘O)")
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let gap = |ui: &mut egui::Ui| {
+                    ui.add_space(6.0);
+                    ui.add(egui::Separator::default().vertical().shrink(6.0));
+                    ui.add_space(6.0);
+                };
+                if let Some(mark) = app.ui.images.mark(ui.ctx()) {
+                    ui.add(egui::Image::new(mark));
+                    ui.add_space(8.0);
+                }
+                if icons::button(ui, Icon::Open, false, false, "Open a STEP or Parasolid file  ⌘O")
                     .clicked()
                 {
                     actions.push(Action::Open);
                 }
-                ui.separator();
                 let has = app.doc.is_some();
                 ui.add_enabled_ui(has, |ui| {
-                    if ui
-                        .button("Fit")
-                        .on_hover_text("Fit all (F / double-click)")
-                        .clicked()
-                    {
+                    gap(ui);
+                    if icons::button(ui, Icon::Fit, false, false, "Fit all  F").clicked() {
                         actions.push(Action::Fit);
                     }
-                    for (v, name, key) in View::ALL {
-                        if ui
-                            .button(name)
-                            .on_hover_text(format!("{name} view ({key})"))
-                            .clicked()
-                        {
-                            actions.push(Action::View(v));
+                    let views = icons::button(ui, Icon::Views, false, true, "Standard views");
+                    egui::Popup::menu(&views).show(|ui| {
+                        for (v, name, key) in View::ALL {
+                            if ui.add(egui::Button::new(name).shortcut_text(key)).clicked() {
+                                actions.push(Action::View(v));
+                                ui.close();
+                            }
                         }
-                    }
-                    ui.separator();
-                    if ui
-                        .toggle_value(&mut app.style.edges, "Edges")
-                        .on_hover_text("Show B-rep edges (E)")
-                        .changed()
-                    {
+                    });
+                    gap(ui);
+                    if icons::button(ui, Icon::Edges, app.style.edges, false, "Edges  E").clicked() {
+                        app.style.edges = !app.style.edges;
                         actions.push(Action::Redraw);
                     }
-                    let mut persp = !app.cam.ortho;
-                    if ui
-                        .toggle_value(&mut persp, "Perspective")
-                        .on_hover_text("Perspective / orthographic (P)")
-                        .changed()
-                    {
-                        app.cam.ortho = !persp;
+                    let tip = if app.cam.ortho {
+                        "Orthographic (click for perspective)  P"
+                    } else {
+                        "Perspective (click for orthographic)  P"
+                    };
+                    if icons::button(ui, Icon::Perspective, !app.cam.ortho, false, tip).clicked() {
+                        app.cam.ortho = !app.cam.ortho;
                         actions.push(Action::Redraw);
                     }
-                    ui.toggle_value(&mut app.ui.show_tree, "Tree");
-                    if ui
-                        .button("Show all")
-                        .on_hover_text("Unhide everything (⇧H)")
+                    if icons::button(ui, Icon::Tree, app.ui.show_tree, false, "Assembly tree")
                         .clicked()
                     {
-                        actions.push(Action::ShowAll);
+                        app.ui.show_tree = !app.ui.show_tree;
+                    }
+                    gap(ui);
+                    let any_hidden = app.flags.iter().any(|f| f & crate::render::FLAG_HIDDEN != 0);
+                    ui.add_enabled_ui(any_hidden, |ui| {
+                        if icons::button(ui, Icon::Eye, false, false, "Show all  ⇧H").clicked() {
+                            actions.push(Action::ShowAll);
+                        }
+                    });
+                    ui.add_enabled_ui(app.can_undo_visibility(), |ui| {
+                        if icons::button(ui, Icon::Undo, false, false, "Undo hide  ⌘Z").clicked() {
+                            actions.push(Action::Undo);
+                        }
+                    });
+                    ui.add_enabled_ui(app.can_redo_visibility(), |ui| {
+                        if icons::button(ui, Icon::Redo, false, false, "Redo  ⇧⌘Z").clicked() {
+                            actions.push(Action::Redo);
+                        }
+                    });
+                    gap(ui);
+                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 28.0), egui::Sense::hover());
+                    let ink = if ui.is_enabled() {
+                        icons::INK
+                    } else {
+                        Color32::from_gray(178)
+                    };
+                    icons::paint(
+                        ui.painter(),
+                        Icon::Explode,
+                        egui::Rect::from_center_size(r.center(), Vec2::splat(16.0)),
+                        ink,
+                    );
+                    ui.add_space(4.0);
+                    ui.spacing_mut().slider_width = 110.0;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut app.style.explode, 0.0..=1.0)
+                                .show_value(false)
+                                .trailing_fill(true),
+                        )
+                        .on_hover_text("Explode: pull the parts apart")
+                        .changed()
+                    {
+                        actions.push(Action::Redraw);
+                    }
+                    ui.add_space(8.0);
+                    let options: Vec<(ExplodeMode, &str, &str)> = ExplodeMode::ALL
+                        .iter()
+                        .map(|&m| (m, m.short(), m.name()))
+                        .collect();
+                    if icons::segmented(ui, &mut app.ui.explode_mode, &options) {
+                        actions.push(Action::ExplodeMode);
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -153,7 +303,10 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                             .file_name()
                             .map(|f| f.to_string_lossy().to_string())
                             .unwrap_or_default();
-                        ui.label(RichText::new(name).strong());
+                        ui.add(
+                            egui::Label::new(RichText::new(name).strong().color(brand::NAVY))
+                                .truncate(),
+                        );
                     }
                 });
             });
@@ -221,10 +374,13 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                                 cur = node.parent;
                             }
                             path.reverse();
-                            ui.label(
-                                RichText::new(path.join("  ›  "))
-                                    .size(12.0)
-                                    .color(Color32::from_rgb(25, 90, 200)),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(path.join("  ›  "))
+                                        .size(12.0)
+                                        .color(brand::BLUE_DEEP),
+                                )
+                                .truncate(),
                             );
                         }
                     }
@@ -259,7 +415,7 @@ fn tree_panel(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
         .show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Assembly").strong());
+                ui.label(RichText::new("Assembly").strong().color(brand::NAVY));
                 ui.add(
                     egui::TextEdit::singleline(&mut app.ui.filter)
                         .hint_text("filter")
@@ -327,19 +483,22 @@ fn tree_panel(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
                                 }
                             }
                         }
-                        let eye = if hidden { "◯" } else { "●" };
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(eye).size(10.0).color(if hidden {
-                                    Color32::GRAY
-                                } else {
-                                    Color32::from_rgb(40, 110, 220)
-                                }))
-                                .frame(false),
-                            )
-                            .on_hover_text(if hidden { "Show" } else { "Hide" })
-                            .clicked()
-                        {
+                        let (er, eresp) =
+                            ui.allocate_exact_size(Vec2::new(18.0, row_h), egui::Sense::click());
+                        let eye_color = if eresp.hovered() {
+                            brand::BLUE
+                        } else if hidden {
+                            Color32::from_gray(165)
+                        } else {
+                            icons::INK.gamma_multiply(0.75)
+                        };
+                        icons::paint(
+                            ui.painter(),
+                            if hidden { Icon::EyeOff } else { Icon::Eye },
+                            egui::Rect::from_center_size(er.center(), Vec2::splat(13.0)),
+                            eye_color,
+                        );
+                        if eresp.on_hover_text(if hidden { "Show" } else { "Hide" }).clicked() {
                             actions.push(Action::Hide(n, !hidden));
                         }
                         let mut text = RichText::new(name).size(12.5);
@@ -350,6 +509,20 @@ fn tree_panel(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
                         if r.clicked() {
                             actions.push(Action::Select(if selected { None } else { Some(n) }));
                         }
+                        r.context_menu(|ui| {
+                            if ui.button(if hidden { "Show" } else { "Hide" }).clicked() {
+                                actions.push(Action::Hide(n, !hidden));
+                                ui.close();
+                            }
+                            if ui.button("Isolate").clicked() {
+                                actions.push(Action::Isolate(n));
+                                ui.close();
+                            }
+                            if ui.button("Show all").clicked() {
+                                actions.push(Action::ShowAll);
+                                ui.close();
+                            }
+                        });
                         if r.double_clicked() && has_kids {
                             if expanded {
                                 app.ui.expanded.remove(&n);
@@ -405,13 +578,15 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
     ));
     if app.doc.is_some() {
         triad(&painter, app);
+        view_cube(ui, app, actions);
+        context_menu(ui, app, actions);
     }
     if app.hover_file {
         painter.rect(
             rect.shrink(16.0),
             CornerRadius::same(14),
-            Color32::from_rgba_unmultiplied(40, 110, 220, 40),
-            Stroke::new(2.0, Color32::from_rgb(40, 110, 220)),
+            brand::BLUE.gamma_multiply(0.16),
+            Stroke::new(2.0, brand::BLUE),
             egui::StrokeKind::Inside,
         );
         painter.text(
@@ -419,23 +594,44 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             egui::Align2::CENTER_CENTER,
             "Drop to open",
             egui::FontId::proportional(28.0),
-            Color32::from_rgb(30, 80, 170),
+            brand::NAVY,
         );
     } else if app.doc.is_none() && app.loading.is_none() {
-        painter.text(
-            rect.center() - egui::vec2(0.0, 18.0),
-            egui::Align2::CENTER_CENTER,
-            "Stepper",
-            egui::FontId::proportional(34.0),
-            Color32::from_gray(60),
-        );
-        painter.text(
-            rect.center() + egui::vec2(0.0, 22.0),
-            egui::Align2::CENTER_CENTER,
-            "Drop a STEP or Parasolid (.x_t) file here, or press ⌘O",
-            egui::FontId::proportional(15.0),
-            Color32::from_gray(80),
-        );
+        // The logo on a light card, so it reads on the blue background.
+        let area = app.ui.central.unwrap_or(rect);
+        let c = area.center();
+        if let Some(logo) = app.ui.images.logo(ui.ctx()) {
+            let card = egui::Rect::from_center_size(
+                c + egui::vec2(0.0, 12.0),
+                logo.size + egui::vec2(96.0, 120.0),
+            );
+            let shadow = egui::Shadow {
+                offset: [0, 8],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_black_alpha(40),
+            };
+            painter.add(shadow.as_shape(card, CornerRadius::same(18)));
+            painter.rect_filled(
+                card,
+                CornerRadius::same(18),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 236),
+            );
+            let img = egui::Rect::from_center_size(c - egui::vec2(0.0, 14.0), logo.size);
+            painter.image(
+                logo.id,
+                img,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            painter.text(
+                egui::pos2(c.x, img.max.y + 30.0),
+                egui::Align2::CENTER_CENTER,
+                "Drop a STEP or Parasolid (.x_t) file here, or press ⌘O",
+                egui::FontId::proportional(15.0),
+                Color32::from_rgb(0x3a, 0x46, 0x5e),
+            );
+        }
     }
     if let Some(err) = app.error.clone() {
         egui::Window::new("Could not open file")
@@ -450,4 +646,293 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                 }
             });
     }
+}
+
+/// Right-click menu for the part under the cursor (or empty space).
+fn context_menu(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
+    let Some(menu) = &app.ui.menu else { return };
+    let (pos, node) = (menu.pos, menu.node);
+    let Some(doc) = &app.doc else { return };
+    let name = node.map(|n| {
+        let s = &doc.scene.nodes[n as usize].name;
+        if s.is_empty() { "(unnamed)".to_string() } else { s.clone() }
+    });
+    let any_hidden = app.flags.iter().any(|f| f & crate::render::FLAG_HIDDEN != 0);
+    let resp = egui::Area::new(egui::Id::unique("context-menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .constrain(true)
+        .fade_in(false)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                const W: f32 = 180.0;
+                ui.set_width(W);
+                ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+                let item = |ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool| {
+                    ui.add_enabled(
+                        enabled,
+                        egui::Button::new(text)
+                            .shortcut_text(shortcut)
+                            .frame_when_inactive(false)
+                            .min_size(Vec2::new(W, 0.0)),
+                    )
+                    .clicked()
+                };
+                if let (Some(n), Some(name)) = (node, &name) {
+                    ui.add(
+                        egui::Label::new(RichText::new(name).size(11.5).color(Color32::from_gray(90)))
+                            .truncate(),
+                    );
+                    ui.separator();
+                    if item(ui, "Hide", "", true) {
+                        actions.push(Action::Hide(n, true));
+                        if app.selected == Some(n) {
+                            actions.push(Action::Select(None));
+                        }
+                        actions.push(Action::CloseMenu);
+                    }
+                    if item(ui, "Isolate", "", true) {
+                        actions.push(Action::Isolate(n));
+                        actions.push(Action::CloseMenu);
+                    }
+                    if item(ui, "Select", "", app.selected != Some(n)) {
+                        actions.push(Action::Select(Some(n)));
+                        actions.push(Action::CloseMenu);
+                    }
+                    ui.separator();
+                }
+                if item(ui, "Show all", "⇧H", any_hidden) {
+                    actions.push(Action::ShowAll);
+                    actions.push(Action::CloseMenu);
+                }
+                if item(ui, "Undo", "⌘Z", app.can_undo_visibility()) {
+                    actions.push(Action::Undo);
+                    actions.push(Action::CloseMenu);
+                }
+                if item(ui, "Fit all", "F", true) {
+                    actions.push(Action::Fit);
+                    actions.push(Action::CloseMenu);
+                }
+            });
+        });
+    // A press anywhere else dismisses it (presses over the 3D view are
+    // handled, and swallowed, by the app).
+    let outside = ui.ctx().input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !resp.response.rect.contains(p))
+    });
+    if outside {
+        actions.push(Action::CloseMenu);
+    }
+}
+
+/// Cube faces: outward normal, label right / up directions (as seen from the
+/// matching standard view), label.
+const CUBE_FACES: [(Vec3, Vec3, Vec3, &str); 6] = [
+    (Vec3::X, Vec3::Y, Vec3::Z, "RIGHT"),
+    (Vec3::NEG_X, Vec3::NEG_Y, Vec3::Z, "LEFT"),
+    (Vec3::Y, Vec3::NEG_X, Vec3::Z, "BACK"),
+    (Vec3::NEG_Y, Vec3::X, Vec3::Z, "FRONT"),
+    (Vec3::Z, Vec3::X, Vec3::Y, "TOP"),
+    (Vec3::NEG_Z, Vec3::X, Vec3::NEG_Y, "BOTTOM"),
+];
+
+fn point_in_convex(q: egui::Pos2, poly: &[egui::Pos2]) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let c = (b - a).x * (q - a).y - (b - a).y * (q - a).x;
+        if c != 0.0 {
+            if sign != 0.0 && c.signum() != sign {
+                return false;
+            }
+            sign = c.signum();
+        }
+    }
+    true
+}
+
+/// Orientation cube in the top-right corner of the 3D view. It turns with
+/// the camera; click a face, edge or corner to look from there, drag it to
+/// orbit.
+fn view_cube(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
+    let Some(area) = app.ui.central else { return };
+    let size = Vec2::new(140.0, 148.0);
+    let origin = area.right_top() + Vec2::new(-size.x - 8.0, 8.0);
+    let (r, u, f) = (app.cam.right(), app.cam.up(), app.cam.forward());
+    // Mild perspective: eye at D half-sizes from the cube centre.
+    const D: f32 = 7.0;
+    const HALF: f32 = 34.0;
+    // Face cells: |s| or |t| beyond this is an edge / corner region.
+    const E: f32 = 0.6;
+    let family = if HAVE_CUBE_FONT.load(Ordering::Relaxed) {
+        egui::FontFamily::Name(CUBE_FONT.into())
+    } else {
+        egui::FontFamily::Proportional
+    };
+    egui::Area::new(egui::Id::unique("view-cube"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(origin)
+        .fade_in(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+            let c = rect.center() - Vec2::new(0.0, 6.0);
+            let proj = |p: Vec3| -> egui::Pos2 {
+                let k = D / (D + p.dot(f));
+                c + Vec2::new(p.dot(r), -p.dot(u)) * HALF * k
+            };
+            let painter = ui.painter();
+            // How directly a face looks at the viewer; > 0 means visible.
+            let facing = |n: Vec3| -n.dot(f) - 1.0 / D;
+
+            // Cells of the visible faces, with the view direction each picks.
+            let span = |i: i32| match i {
+                -1 => (-1.0, -E),
+                0 => (-E, E),
+                _ => (E, 1.0),
+            };
+            let mut cells: Vec<([egui::Pos2; 4], Vec3)> = Vec::new();
+            for &(n, a, b, _) in &CUBE_FACES {
+                if facing(n) <= 0.0 {
+                    continue;
+                }
+                for i in -1..=1 {
+                    for j in -1..=1 {
+                        let ((s0, s1), (t0, t1)) = (span(i), span(j));
+                        let q = |s: f32, t: f32| proj(n + a * s + b * t);
+                        cells.push((
+                            [q(s0, t0), q(s1, t0), q(s1, t1), q(s0, t1)],
+                            n + a * i as f32 + b * j as f32,
+                        ));
+                    }
+                }
+            }
+            let hovered = resp
+                .hover_pos()
+                .filter(|_| !resp.dragged())
+                .and_then(|p| cells.iter().find(|(q, _)| point_in_convex(p, q)))
+                .map(|(_, d)| *d);
+
+            // Soft shadow on a ground plane below the cube.
+            let up_z = u.z.clamp(0.0, 1.0);
+            if up_z > 0.05 {
+                let g = [(-1.1, -1.1), (1.1, -1.1), (1.1, 1.1), (-1.1, 1.1)]
+                    .map(|(x, y)| proj(Vec3::new(x, y, -1.55)));
+                let mid = egui::pos2(
+                    g.iter().map(|p| p.x).sum::<f32>() / 4.0,
+                    g.iter().map(|p| p.y).sum::<f32>() / 4.0,
+                );
+                for l in 0..6 {
+                    let k = 1.0 + l as f32 * 0.07;
+                    let pts = g.iter().map(|p| mid + (*p - mid) * k).collect();
+                    let a = (9.0 * up_z) as u8;
+                    painter.add(egui::Shape::convex_polygon(
+                        pts,
+                        Color32::from_black_alpha(a),
+                        Stroke::NONE,
+                    ));
+                }
+            }
+
+            // Faces.
+            let light = (-f * 0.5 + u * 0.8 - r * 0.25).normalize();
+            for &(n, a, b, _) in &CUBE_FACES {
+                if facing(n) <= 0.0 {
+                    continue;
+                }
+                let l = n.dot(light).max(0.0);
+                let gray = (232.0 + 22.0 * l).min(255.0) as u8;
+                let pts = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                    .map(|(s, t)| proj(n + a * s + b * t))
+                    .to_vec();
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    Color32::from_rgba_unmultiplied(gray, gray, gray, 235),
+                    Stroke::NONE,
+                ));
+            }
+            if let Some(d) = hovered {
+                for (q, cd) in &cells {
+                    if *cd == d {
+                        painter.add(egui::Shape::convex_polygon(
+                            q.to_vec(),
+                            brand::BLUE.gamma_multiply(0.45),
+                            Stroke::NONE,
+                        ));
+                    }
+                }
+            }
+
+            // Dashed edges of the visible faces.
+            let edge_stroke = Stroke::new(1.4, Color32::from_gray(165));
+            for axis in 0..3 {
+                for (sa, sb) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    let (ea, eb) = (
+                        Vec3::AXES[(axis + 1) % 3] * sa,
+                        Vec3::AXES[(axis + 2) % 3] * sb,
+                    );
+                    if facing(ea) <= 0.0 && facing(eb) <= 0.0 {
+                        continue;
+                    }
+                    let e = Vec3::AXES[axis];
+                    let (p0, p1) = (proj(ea + eb - e), proj(ea + eb + e));
+                    painter.extend(egui::Shape::dashed_line(&[p0, p1], edge_stroke, 6.0, 3.5));
+                }
+            }
+
+            // Labels, mapped onto the faces (so they turn and foreshorten).
+            let galleys: Vec<_> = CUBE_FACES
+                .iter()
+                .map(|(_, _, _, text)| {
+                    painter.layout_no_wrap(
+                        text.to_string(),
+                        egui::FontId::new(20.0, family.clone()),
+                        Color32::WHITE,
+                    )
+                })
+                .collect();
+            let scale = galleys
+                .iter()
+                .map(|g| (1.5 / g.mesh_bounds.width()).min(0.6 / g.mesh_bounds.height()))
+                .fold(f32::INFINITY, f32::min);
+            let [tw, th] = ui.ctx().fonts(|fonts| fonts.font_image_resolution());
+            let uv = Vec2::new(1.0 / tw as f32, 1.0 / th as f32);
+            let mut mesh = egui::Mesh::default();
+            for ((n, a, b, _), galley) in CUBE_FACES.iter().zip(&galleys) {
+                let fade = (facing(*n) * 4.0).clamp(0.0, 1.0);
+                if fade <= 0.0 {
+                    continue;
+                }
+                let col = Color32::from_rgba_unmultiplied(150, 150, 150, (225.0 * fade) as u8);
+                let mid = galley.mesh_bounds.center();
+                for row in &galley.rows {
+                    let base = mesh.vertices.len() as u32;
+                    let m = &row.visuals.mesh;
+                    mesh.indices.extend(m.indices.iter().map(|i| i + base));
+                    mesh.vertices.extend(m.vertices.iter().map(|v| {
+                        let gp = row.pos + v.pos.to_vec2();
+                        let (s, t) = ((gp.x - mid.x) * scale, (mid.y - gp.y) * scale);
+                        egui::epaint::Vertex {
+                            pos: proj(*n * 1.001 + *a * s + *b * t),
+                            uv: egui::pos2(v.uv.x * uv.x, v.uv.y * uv.y),
+                            color: col,
+                        }
+                    }));
+                }
+            }
+            painter.add(egui::Shape::mesh(mesh));
+
+            if hovered.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.dragged() {
+                actions.push(Action::Orbit(resp.drag_delta()));
+            } else if resp.clicked()
+                && let Some(d) = hovered
+            {
+                actions.push(Action::ViewFrom(d));
+            }
+        });
 }

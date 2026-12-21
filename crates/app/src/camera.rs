@@ -74,21 +74,47 @@ impl Camera {
     /// Standard views use a Z-up world (KiCad, SolidWorks STEP exports and
     /// most mechanical CAD place parts that way).
     pub fn set_view(&mut self, v: View) {
-        let look = |fwd: Vec3, up: Vec3| -> Quat {
-            let z = -fwd.normalize();
-            let x = up.cross(z).normalize();
-            let y = z.cross(x);
-            Quat::from_mat3(&glam::Mat3::from_cols(x, y, z))
+        let (fwd, up) = match v {
+            View::Front => (Vec3::Y, Vec3::Z),
+            View::Back => (-Vec3::Y, Vec3::Z),
+            View::Left => (Vec3::X, Vec3::Z),
+            View::Right => (-Vec3::X, Vec3::Z),
+            View::Top => (-Vec3::Z, Vec3::Y),
+            View::Bottom => (Vec3::Z, -Vec3::Y),
+            View::Iso => (Vec3::new(-1.0, 1.0, -0.8), Vec3::Z),
         };
-        self.rot = match v {
-            View::Front => look(Vec3::Y, Vec3::Z),
-            View::Back => look(-Vec3::Y, Vec3::Z),
-            View::Left => look(Vec3::X, Vec3::Z),
-            View::Right => look(-Vec3::X, Vec3::Z),
-            View::Top => look(-Vec3::Z, Vec3::Y),
-            View::Bottom => look(Vec3::Z, -Vec3::Y),
-            View::Iso => look(Vec3::new(-1.0, 1.0, -0.8), Vec3::Z),
+        self.look_along(fwd, up);
+    }
+
+    /// Orient the camera to look along `fwd` with `up` as screen-up.
+    pub fn look_along(&mut self, fwd: Vec3, up: Vec3) {
+        let z = -fwd.normalize();
+        let x = up.cross(z).normalize();
+        let y = z.cross(x);
+        self.rot = Quat::from_mat3(&glam::Mat3::from_cols(x, y, z));
+    }
+
+    /// Look at the scene from direction `dir` (world, from the target toward
+    /// the eye), Z-up unless looking straight down or up.
+    pub fn view_from(&mut self, dir: Vec3) {
+        let d = dir.normalize();
+        let up = if d.z.abs() > 0.999 {
+            Vec3::Y * d.z.signum()
+        } else {
+            Vec3::Z
         };
+        self.look_along(-d, up);
+    }
+
+    /// Camera part way between `a` (t = 0) and `b` (t = 1).
+    pub fn lerp(a: &Camera, b: &Camera, t: f32) -> Camera {
+        Camera {
+            target: a.target.lerp(b.target, t),
+            rot: a.rot.slerp(b.rot, t).normalize(),
+            dist: (a.dist.ln() + (b.dist.ln() - a.dist.ln()) * t).exp(),
+            scene_radius: b.scene_radius,
+            ..*b
+        }
     }
 
     pub fn view(&self) -> Mat4 {

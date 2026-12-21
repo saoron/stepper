@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 13 308 391" width="308" height="391" role="img" aria-labelledby="title">
+<title id="title">Stepper</title>
+<defs>
+ <linearGradient id="cube" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#326f9e"/><stop offset="1" stop-color="#a5c4d5"/></linearGradient>
+ <linearGradient id="underline"><stop stop-color="#00d69c"/><stop offset="1" stop-color="#0056ff"/></linearGradient>
+</defs>
+<g id="icon">
+ <path fill="#031538" d="M58 402C34 402 16 381 16 353V65C16 37 38 15 65 15H230V36H65C49 36 37 49 37 65V352C37 367 46 379 58 381Z M302 104H320V219L302 217Z"/>
+ <path fill="#0099f6" d="M230 15L320 104H251Q230 104 230 83Z"/>
+ <path fill="#0071f4" d="M230 15L320 104H302L230 34Z"/>
+ <g fill="none" stroke="url(#cube)" stroke-width="6" stroke-linejoin="miter"><path d="M140 278L66 238V135L158 84L249 133V210M66 135L158 183L249 133M158 183V272"/></g>
+ <g id="steps">
+  <path fill="#00e2cf" d="M174 239L247 209L313 222L259 249Z"/>
+  <path fill="#009fce" d="M174 239L251 255V285L174 269Z"/>
+  <path fill="#00c3ec" d="M108 289L164 267L248 285L207 308Z"/>
+  <path fill="#0079ed" d="M108 289L207 308V339L108 321Z"/>
+  <path fill="#009ef1" d="M58 342L106 321L207 340L160 362Z"/>
+  <path fill="#0044d5" d="M58 342L171 365V402H58Z"/>
+  <path fill="#074bb8" d="M171 365L217 343V313L262 289V258L320 228V310L171 402Z"/>
+ </g>
+</g>
+</svg>

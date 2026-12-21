@@ -12,11 +12,15 @@ struct Globals {
     sel_color: vec4<f32>,
     bg_top: vec4<f32>,
     bg_bottom: vec4<f32>,
+    // x: explode amount
+    explode: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 // Per-instance-id flags: bit0 hidden, bit1 selected, bit2 hovered.
 @group(0) @binding(1) var<storage, read> flags: array<u32>;
+// Per-instance-id explode offset (world units at explode = 1).
+@group(0) @binding(2) var<storage, read> offsets: array<vec4<f32>>;
 
 struct Inst {
     @location(4) r0: vec4<f32>,
@@ -46,6 +50,11 @@ fn flag_of(id: u32) -> u32 {
     return 0u;
 }
 
+fn offset_of(id: u32) -> vec3<f32> {
+    if (g.explode.x == 0.0 || id >= arrayLength(&offsets)) { return vec3<f32>(0.0); }
+    return offsets[id].xyz * g.explode.x;
+}
+
 // ---------------------------------------------------------------------------
 
 struct MeshIn {
@@ -68,7 +77,7 @@ fn vs_mesh(v: MeshIn, i: Inst) -> MeshOut {
     var o: MeshOut;
     let id = v.id + i.id;
     let f = flag_of(id);
-    let w = xform_point(i, v.pos);
+    let w = xform_point(i, v.pos) + offset_of(id);
     o.world = w;
     o.nrm = xform_dir(i, v.nrm.xyz);
     o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
@@ -135,7 +144,7 @@ fn vs_line(v: LineIn, i: Inst) -> LineOut {
     if ((f & 1u) != 0u) {
         o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
     } else {
-        var c = g.view_proj * vec4<f32>(xform_point(i, v.pos), 1.0);
+        var c = g.view_proj * vec4<f32>(xform_point(i, v.pos) + offset_of(id), 1.0);
         // Reversed-Z: nudge toward the camera so edges win over their faces.
         c.z = c.z * g.params.y + 1e-7 * c.w;
         o.clip = c;
@@ -169,7 +178,7 @@ fn vs_pick(v: MeshIn, i: Inst) -> PickOut {
     if ((f & 1u) != 0u) {
         o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
     } else {
-        o.clip = g.view_proj * vec4<f32>(xform_point(i, v.pos), 1.0);
+        o.clip = g.view_proj * vec4<f32>(xform_point(i, v.pos) + offset_of(id), 1.0);
     }
     return o;
 }

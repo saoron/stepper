@@ -66,7 +66,9 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
   - Depth is reversed-Z with an infinite far plane (Depth32Float), so there is no z-fighting at any zoom.
   - 4× MSAA is resolved to an sRGB surface; egui draws in the same pass.
   - Frames render only on input or animation. An idle window uses no GPU.
-  - Picking is a 1×1 render of object id + depth, read back immediately. It drives selection, orbit about the point under the cursor, and zoom to cursor.
+  - Picking is a 1×1 render of object id + depth, read back immediately. It drives selection, the right-click menu, orbit about the point under the cursor, and zoom to cursor.
+  - Explode: each object id has an offset (its centre's distance from the assembly centre, or one axis of it, scaled so the farthest part moves 1.5× the assembly radius) in a storage buffer. The slider only changes one uniform, so dragging it costs nothing.
+  - The view cube and context menu are egui shapes. Cube labels are text meshes mapped onto the faces, so they turn and foreshorten with the cube.
 - **Startup.**
   - A file passed on the command line starts loading in the first line of `main()`, before AppKit is up.
   - A Finder/Dock open arrives as an Apple Event. Window creation is deferred to `about_to_wait`, so that event is handled first, and parsing overlaps window and GPU creation.
@@ -80,7 +82,7 @@ Load time on the CPU, minimum of 30 runs of `stepper-bench`:
 |---|---|---|---|---|---|---|
 | KiCad board assembly (753 parts, 3,143 instances) | 84 MB | 19 ms | 6 ms | 22 ms | 50 ms | 650k |
 | KiCad board assembly (128 parts, 1,054 instances) | 18 MB | 5 ms | 2 ms | 16 ms | 24 ms | 432k |
-| Creo assembly (M2V, 3,955 parts) | 114 MB | 28 ms | 13 ms | 57 ms | 104 ms | 817k |
+| Creo assembly (3,955 parts) | 114 MB | 28 ms | 13 ms | 57 ms | 104 ms | 817k |
 
 - Launch to first frame with the model, opening the 84 MB board: about 240 ms. About 190 ms of that is AppKit launch, window creation and the first display pass; the 50 ms load runs alongside it.
 - Orbiting holds the display rate (120 Hz ProMotion).
@@ -89,7 +91,7 @@ Load time on the CPU, minimum of 30 runs of `stepper-bench`:
   | Model | Triangles | GPU time per frame | Frame rate |
   |---|---|---|---|
   | KiCad board | 439k | 0.71 ms | 1,400 fps |
-  | M2V | 817k | 0.97 ms | 1,030 fps |
+  | Creo assembly | 817k | 0.97 ms | 1,030 fps |
   | Large structure | 1.05M | 0.91 ms | 1,100 fps |
 
   Per-frame CPU work is a handful of draw calls plus egui (well under 1 ms).
@@ -101,6 +103,9 @@ Load time on the CPU, minimum of 30 runs of `stepper-bench`:
 | `STEPPER_TRACE=1` | Print a startup timeline (window, GPU, parse, upload, first frame). |
 | `STEPPER_CAPTURE=out.png` | Render the loaded file, save a PNG, exit. |
 | `STEPPER_CLICK=fx,fy` | With capture: click at a window fraction first (tests picking and selection). |
+| `STEPPER_RCLICK=fx,fy` | With capture: open the right-click menu there. |
+| `STEPPER_VIEW=x,y,z` | With capture: look from that direction, as a view cube click does. |
+| `STEPPER_EXPLODE=t[,x\|y\|z]` | With capture: explode by `t` (0–1), in all directions or along one axis. |
 | `STEPPER_BENCH=N` | Orbit for N frames on screen, then N frames offscreen (GPU-bound); print both. |
 
 `stepper-bench [-v] [--instances] files…` loads files headlessly and prints timings and tessellation health.

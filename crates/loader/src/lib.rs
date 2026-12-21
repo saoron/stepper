@@ -49,6 +49,9 @@ pub struct Scene {
     pub roots: Vec<u32>,
     /// World-space bounds (mm).
     pub bounds: Option<([f32; 3], [f32; 3])>,
+    /// World-space bounds of each instance's mesh (mm), parallel to
+    /// `instances`. An instance without triangles gets its origin.
+    pub instance_bounds: Vec<([f32; 3], [f32; 3])>,
     pub stats: LoadStats,
 }
 
@@ -214,5 +217,43 @@ fn build_scene(model: Model, opts: &TessOptions, stats: &mut LoadStats) -> Scene
     if lo.x <= hi.x {
         scene.bounds = Some((lo.as_vec3().to_array(), hi.as_vec3().to_array()));
     }
+    scene.instance_bounds = instance_bounds(&scene);
     scene
+}
+
+/// World AABB of every instance, from its mesh's local AABB.
+fn instance_bounds(scene: &Scene) -> Vec<([f32; 3], [f32; 3])> {
+    use stepper_kernel::glam::Vec3;
+    let local: Vec<Option<(Vec3, Vec3)>> = scene
+        .meshes
+        .par_iter()
+        .map(|m| {
+            let mut it = m.positions.iter().map(|p| Vec3::from_array(*p));
+            let first = it.next()?;
+            Some(it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
+        })
+        .collect();
+    scene
+        .instances
+        .iter()
+        .map(|inst| {
+            let Some((a, b)) = local[inst.mesh as usize] else {
+                let o = inst.transform.w_axis.truncate().to_array();
+                return (o, o);
+            };
+            let mut lo = Vec3::splat(f32::MAX);
+            let mut hi = Vec3::splat(f32::MIN);
+            for k in 0..8 {
+                let c = Vec3::new(
+                    if k & 1 == 0 { a.x } else { b.x },
+                    if k & 2 == 0 { a.y } else { b.y },
+                    if k & 4 == 0 { a.z } else { b.z },
+                );
+                let w = inst.transform.transform_point3(c);
+                lo = lo.min(w);
+                hi = hi.max(w);
+            }
+            (lo.to_array(), hi.to_array())
+        })
+        .collect()
 }

@@ -5,7 +5,10 @@
 //! idle window costs nothing. Files load on a background thread that also
 //! builds the GPU buffers; the main thread only swaps them in.
 
+mod brand;
 mod camera;
+mod history;
+mod icons;
 #[cfg(target_os = "macos")]
 mod macos;
 mod render;
@@ -13,7 +16,7 @@ mod ui;
 
 use camera::{Camera, View};
 use glam::{Vec2, Vec3};
-use render::{FLAG_HIDDEN, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style};
+use render::{FLAG_HIDDEN, FLAG_HOVER, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,6 +52,16 @@ pub struct Doc {
     pub gpu_bytes: u64,
 }
 
+/// A camera move in progress (view changes and fits glide rather than jump).
+#[derive(Clone, Copy)]
+struct CamAnim {
+    start: Instant,
+    from: Camera,
+    to: Camera,
+}
+
+const ANIM_SECS: f32 = 0.28;
+
 struct Drag {
     button: MouseButton,
     start: Vec2,
@@ -69,6 +82,8 @@ pub struct AppState {
     pub doc: Option<Doc>,
     pub flags: Vec<u32>,
     flags_dirty: bool,
+    /// Undo / redo of what is hidden (a bit per instance).
+    visibility: history::History<Vec<u64>>,
     pub selected: Option<u32>,
     pub loading: Option<(PathBuf, Instant)>,
     pub error: Option<String>,
@@ -79,11 +94,15 @@ pub struct AppState {
     modifiers: winit::keyboard::ModifiersState,
     last_click: Option<(Instant, Vec2)>,
     zoom_anchor: Option<(Instant, Vec3)>,
+    anim: Option<CamAnim>,
+    /// Per object id: offset at full explode (world units).
+    explode_dirs: Vec<Vec3>,
     pub frame_ms: f32,
     last_frame: Instant,
     next_repaint: Option<Instant>,
     capture_frames: u32,
     frames_drawn: u32,
+    first_model_frame: bool,
     bench_start: Option<Instant>,
     bench_cpu: Duration,
     pending_fit: bool,
@@ -149,6 +168,7 @@ impl AppState {
             doc: None,
             flags: vec![0],
             flags_dirty: true,
+            visibility: Default::default(),
             selected: None,
             loading: None,
             error: None,
@@ -159,11 +179,14 @@ impl AppState {
             modifiers: Default::default(),
             last_click: None,
             zoom_anchor: None,
+            anim: None,
+            explode_dirs: Vec::new(),
             frame_ms: 0.0,
             last_frame: Instant::now(),
             next_repaint: None,
             capture_frames: 0,
             frames_drawn: 0,
+            first_model_frame: false,
             bench_start: None,
             bench_cpu: Duration::ZERO,
             pending_fit: false,
@@ -209,7 +232,11 @@ impl AppState {
                 let n = model.id_count as usize;
                 self.flags = vec![0; n];
                 self.flags_dirty = true;
+                self.visibility = Default::default();
                 self.selected = None;
+                self.ui.menu = None;
+                self.anim = None;
+                self.style.explode = 0.0;
                 self.ui.expanded.clear();
                 self.ui.filter.clear();
                 self.ui.scroll_to = None;
@@ -227,6 +254,7 @@ impl AppState {
                 };
                 self.renderer.model = Some(model);
                 self.doc = Some(doc);
+                self.update_explode();
                 self.cam.set_view(View::Iso);
                 // Fit after the next UI pass, once panel sizes are known.
                 self.pending_fit = true;
@@ -251,8 +279,32 @@ impl AppState {
         self.window.request_redraw();
     }
 
-    pub fn fit(&mut self) {
-        if let Some((lo, hi)) = self.doc.as_ref().and_then(|d| d.scene.bounds) {
+    /// Bounds of what is shown: visible instances, at the current explode.
+    fn visible_bounds(&self) -> Option<(Vec3, Vec3)> {
+        let doc = self.doc.as_ref()?;
+        let k = self.style.explode;
+        let mut lo = Vec3::splat(f32::MAX);
+        let mut hi = Vec3::splat(f32::MIN);
+        for (i, (a, b)) in doc.scene.instance_bounds.iter().enumerate() {
+            if self.flags.get(i + 1).is_some_and(|f| f & FLAG_HIDDEN != 0) {
+                continue;
+            }
+            let off = self.explode_dirs.get(i + 1).copied().unwrap_or(Vec3::ZERO) * k;
+            lo = lo.min(Vec3::from_array(*a) + off);
+            hi = hi.max(Vec3::from_array(*b) + off);
+        }
+        if lo.x <= hi.x {
+            Some((lo, hi))
+        } else {
+            doc.scene
+                .bounds
+                .map(|(a, b)| (Vec3::from_array(a), Vec3::from_array(b)))
+        }
+    }
+
+    /// `cam`, moved so that what is shown fills the 3D view.
+    fn fitted(&self, mut cam: Camera) -> Camera {
+        if let Some((lo, hi)) = self.visible_bounds() {
             // Visible part of the window (not under panels), with a margin, in NDC.
             let (w, h) = (self.gpu.config.width as f32, self.gpu.config.height as f32);
             let ppp = self.egui_ctx.pixels_per_point();
@@ -270,15 +322,225 @@ impl AppState {
                 nx(rect.max.x),
                 ny(rect.min.y),
             ];
-            self.cam
-                .fit(Vec3::from_array(lo), Vec3::from_array(hi), area);
+            cam.fit(lo, hi, area);
+            // Near/far planes must still cover everything, not just the
+            // framed parts (they stay put when hidden parts come back).
+            if let Some((a, b)) = self.doc.as_ref().and_then(|d| d.scene.bounds) {
+                let full = (Vec3::from_array(b) - Vec3::from_array(a)).length() * 0.5;
+                let spread = self
+                    .explode_dirs
+                    .iter()
+                    .map(|d| d.length())
+                    .fold(0.0, f32::max)
+                    * self.style.explode;
+                cam.scene_radius = cam.scene_radius.max(full + spread);
+            }
         }
+        cam
+    }
+
+    /// Fit at once (after loading).
+    fn fit_now(&mut self) {
+        self.anim = None;
+        self.cam = self.fitted(self.cam);
         self.window.request_redraw();
     }
 
+    pub fn fit(&mut self) {
+        let to = self.fitted(self.cam);
+        self.animate_to(to);
+    }
+
     pub fn set_view(&mut self, v: View) {
-        self.cam.set_view(v);
-        self.fit();
+        let mut c = self.cam;
+        c.set_view(v);
+        let to = self.fitted(c);
+        self.animate_to(to);
+    }
+
+    /// Look from a world direction (view cube face, edge or corner).
+    pub fn view_from(&mut self, dir: Vec3) {
+        let mut c = self.cam;
+        c.view_from(dir);
+        let to = self.fitted(c);
+        self.animate_to(to);
+    }
+
+    fn animate_to(&mut self, to: Camera) {
+        self.anim = Some(CamAnim {
+            start: Instant::now(),
+            from: self.cam,
+            to,
+        });
+        self.window.request_redraw();
+    }
+
+    /// Advance a camera animation; true while it is still running.
+    fn step_anim(&mut self) -> bool {
+        let Some(a) = self.anim else { return false };
+        let t = (a.start.elapsed().as_secs_f32() / ANIM_SECS).min(1.0);
+        let e = t * t * (3.0 - 2.0 * t);
+        let (aspect, ortho) = (self.cam.aspect, self.cam.ortho);
+        self.cam = Camera::lerp(&a.from, &a.to, e);
+        self.cam.aspect = aspect;
+        self.cam.ortho = ortho;
+        if t >= 1.0 {
+            self.anim = None;
+        }
+        self.anim.is_some()
+    }
+
+    /// Recompute where each part goes at full explode and upload it.
+    ///
+    /// Parts move away from the assembly centre (or along one axis) in
+    /// proportion to their distance from it; the farthest moves 1.5 times
+    /// the assembly radius.
+    fn update_explode(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let ib = &doc.scene.instance_bounds;
+        let centers: Vec<Vec3> = ib
+            .iter()
+            .map(|(a, b)| (Vec3::from_array(*a) + Vec3::from_array(*b)) * 0.5)
+            .collect();
+        let (lo, hi) = ib.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), (a, b)| (lo.min(Vec3::from_array(*a)), hi.max(Vec3::from_array(*b))),
+        );
+        let mut dirs = vec![Vec3::ZERO; ib.len() + 1];
+        if lo.x <= hi.x {
+            let mid = (lo + hi) * 0.5;
+            let radius = (hi - lo).length() * 0.5;
+            let axis = self.ui.explode_mode.axis();
+            for (d, c) in dirs[1..].iter_mut().zip(&centers) {
+                let v = *c - mid;
+                *d = match axis {
+                    Some(ax) => ax * v.dot(ax),
+                    None => v,
+                };
+            }
+            let far = dirs.iter().map(|d| d.length()).fold(0.0, f32::max);
+            if far > 0.0 {
+                let k = 1.5 * radius / far;
+                for d in &mut dirs {
+                    *d *= k;
+                }
+            }
+        }
+        let gpu: Vec<[f32; 4]> = dirs.iter().map(|d| d.extend(0.0).to_array()).collect();
+        self.renderer.set_offsets(&self.gpu, &gpu);
+        self.explode_dirs = dirs;
+        self.window.request_redraw();
+    }
+
+    /// Right-click: menu for the part under the cursor. If that part belongs
+    /// to the selection, the menu acts on the whole selection.
+    fn open_menu(&mut self, px: Vec2) {
+        let hit = self.pick(px).map(|(id, _)| id);
+        let node = hit.and_then(|id| {
+            let leaf = self.doc.as_ref()?.scene.instances.get(id as usize - 1)?.node;
+            let in_selection = self
+                .flags
+                .get(id as usize)
+                .is_some_and(|f| f & FLAG_SELECTED != 0);
+            Some(match self.selected {
+                Some(sel) if in_selection => sel,
+                _ => leaf,
+            })
+        });
+        self.clear_hover();
+        if let Some(n) = node {
+            let mut v = Vec::new();
+            self.node_instances(n, &mut v);
+            for i in v {
+                if let Some(f) = self.flags.get_mut(i as usize + 1) {
+                    *f |= FLAG_HOVER;
+                }
+            }
+        }
+        let ppp = self.egui_ctx.pixels_per_point();
+        self.ui.menu = Some(ui::ContextMenu {
+            pos: egui::pos2(px.x / ppp, px.y / ppp),
+            node,
+        });
+        self.window.request_redraw();
+    }
+
+    fn close_menu(&mut self) {
+        if self.ui.menu.take().is_some() {
+            self.clear_hover();
+            self.window.request_redraw();
+        }
+    }
+
+    fn clear_hover(&mut self) {
+        for f in &mut self.flags {
+            *f &= !FLAG_HOVER;
+        }
+        self.flags_dirty = true;
+    }
+
+    /// Hide everything except `node`.
+    pub fn isolate(&mut self, node: u32) {
+        self.change_visibility(|s| {
+            for f in s.flags.iter_mut().skip(1) {
+                *f |= FLAG_HIDDEN;
+            }
+            s.apply_hidden(node, false);
+        });
+    }
+
+    /// What is hidden, a bit per instance.
+    fn hidden_bits(&self) -> Vec<u64> {
+        let n = self.flags.len().saturating_sub(1);
+        let mut bits = vec![0u64; n.div_ceil(64)];
+        for (i, f) in self.flags.iter().skip(1).enumerate() {
+            if f & FLAG_HIDDEN != 0 {
+                bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        bits
+    }
+
+    fn set_hidden_bits(&mut self, bits: &[u64]) {
+        for (i, f) in self.flags.iter_mut().skip(1).enumerate() {
+            if bits.get(i / 64).is_some_and(|w| (w >> (i % 64)) & 1 != 0) {
+                *f |= FLAG_HIDDEN;
+            } else {
+                *f &= !FLAG_HIDDEN;
+            }
+        }
+        self.flags_dirty = true;
+        self.window.request_redraw();
+    }
+
+    /// Run a visibility change as one undoable step.
+    fn change_visibility(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.hidden_bits();
+        change(self);
+        let after = self.hidden_bits();
+        self.visibility.record(before, &after);
+        self.flags_dirty = true;
+        self.window.request_redraw();
+    }
+
+    pub fn can_undo_visibility(&self) -> bool {
+        self.visibility.can_undo()
+    }
+
+    pub fn can_redo_visibility(&self) -> bool {
+        self.visibility.can_redo()
+    }
+
+    pub fn undo_visibility(&mut self) {
+        if let Some(prev) = self.visibility.undo(self.hidden_bits()) {
+            self.set_hidden_bits(&prev);
+        }
+    }
+
+    pub fn redo_visibility(&mut self) {
+        if let Some(next) = self.visibility.redo(self.hidden_bits()) {
+            self.set_hidden_bits(&next);
+        }
     }
 
     /// Instances under a scene node (recursively).
@@ -320,6 +582,11 @@ impl AppState {
     }
 
     pub fn set_hidden(&mut self, node: u32, hidden: bool) {
+        self.change_visibility(|s| s.apply_hidden(node, hidden));
+    }
+
+    /// Hide or show `node` (not recorded for undo).
+    fn apply_hidden(&mut self, node: u32, hidden: bool) {
         let mut v = Vec::new();
         self.node_instances(node, &mut v);
         for i in v {
@@ -331,8 +598,6 @@ impl AppState {
                 }
             }
         }
-        self.flags_dirty = true;
-        self.window.request_redraw();
     }
 
     pub fn is_hidden(&self, node: u32) -> bool {
@@ -347,11 +612,11 @@ impl AppState {
     }
 
     pub fn show_all(&mut self) {
-        for f in &mut self.flags {
-            *f &= !FLAG_HIDDEN;
-        }
-        self.flags_dirty = true;
-        self.window.request_redraw();
+        self.change_visibility(|s| {
+            for f in &mut s.flags {
+                *f &= !FLAG_HIDDEN;
+            }
+        });
     }
 
     fn viewport(&self) -> Vec2 {
@@ -365,7 +630,8 @@ impl AppState {
 
     fn pick(&mut self, px: Vec2) -> Option<(u32, Vec3)> {
         let vp = self.viewport();
-        self.renderer.pick(&self.gpu, &self.cam, px, vp)
+        self.renderer
+            .pick(&self.gpu, &self.cam, &self.style, px, vp)
     }
 
     /// World point under the cursor, or on the target plane if nothing is there.
@@ -391,6 +657,8 @@ impl AppState {
         let cmd = self.modifiers.super_key() || self.modifiers.control_key();
         match key {
             Key::Character(c) => match c.as_str() {
+                "z" | "Z" if cmd && self.modifiers.shift_key() => self.redo_visibility(),
+                "z" | "Z" if cmd => self.undo_visibility(),
                 "o" | "O" if cmd => self.open_dialog(),
                 "w" | "W" | "q" | "Q" if cmd => event_loop.exit(),
                 "f" | "F" => self.fit(),
@@ -415,6 +683,7 @@ impl AppState {
                     }
                 }
             },
+            Key::Named(NamedKey::Escape) if self.ui.menu.is_some() => self.close_menu(),
             Key::Named(NamedKey::Escape) => self.select(None),
             Key::Named(NamedKey::Space) => self.fit(),
             _ => {}
@@ -453,7 +722,18 @@ impl AppState {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed && !ui_wants_keys {
-                    self.on_key(&event.logical_key, event_loop);
+                    // With ⌘ or ⌃ held, match the plain key: ⌃Z arrives as a
+                    // control character otherwise.
+                    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+                    let key = if self.modifiers.super_key() || self.modifiers.control_key() {
+                        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                        event.key_without_modifiers()
+                    } else {
+                        event.logical_key.clone()
+                    };
+                    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+                    let key = event.logical_key.clone();
+                    self.on_key(&key, event_loop);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -479,6 +759,14 @@ impl AppState {
             }
             WindowEvent::MouseInput { state, button, .. } => match state {
                 ElementState::Pressed if !ui_wants_pointer => {
+                    self.anim = None;
+                    // A click outside an open menu only dismisses it.
+                    if self.ui.menu.is_some() {
+                        self.close_menu();
+                        if button == MouseButton::Left && !self.modifiers.control_key() {
+                            return;
+                        }
+                    }
                     let pan = button != MouseButton::Left
                         || self.modifiers.shift_key()
                         || self.modifiers.super_key();
@@ -497,15 +785,24 @@ impl AppState {
                     });
                 }
                 ElementState::Released => {
-                    if let Some(d) = self.drag.take() {
-                        if !d.moved && d.button == MouseButton::Left {
-                            self.click(d.last);
+                    if let Some(d) = self.drag.take()
+                        && !d.moved
+                    {
+                        // Right click, or control-click (the Mac convention).
+                        let ctrl = self.modifiers.control_key();
+                        match d.button {
+                            MouseButton::Right => self.open_menu(d.last),
+                            MouseButton::Left if ctrl => self.open_menu(d.last),
+                            MouseButton::Left => self.click(d.last),
+                            _ => {}
                         }
                     }
                 }
                 _ => {}
             },
             WindowEvent::MouseWheel { delta, phase, .. } if !ui_wants_pointer => {
+                self.anim = None;
+                self.close_menu();
                 match delta {
                     MouseScrollDelta::LineDelta(_, y) => self.zoom(0.88f32.powf(y)),
                     MouseScrollDelta::PixelDelta(p) => {
@@ -529,12 +826,15 @@ impl AppState {
                 }
             }
             WindowEvent::PinchGesture { delta, phase, .. } if !ui_wants_pointer => {
+                self.anim = None;
+                self.close_menu();
                 if phase == TouchPhase::Started {
                     self.zoom_anchor = None;
                 }
                 self.zoom((1.0 - delta as f32).clamp(0.5, 2.0));
             }
             WindowEvent::RotationGesture { delta, .. } if !ui_wants_pointer => {
+                self.anim = None;
                 let pivot = self.cam.target;
                 self.cam.roll(delta.to_radians(), pivot);
                 self.window.request_redraw();
@@ -592,6 +892,9 @@ impl AppState {
         if self.frames_drawn < 2 {
             trace(&format!("frame {} begin", self.frames_drawn));
         }
+        if self.step_anim() {
+            self.window.request_redraw();
+        }
         let now = Instant::now();
         self.frame_ms = (now - self.last_frame).as_secs_f32() * 1000.0;
         self.last_frame = now;
@@ -605,7 +908,7 @@ impl AppState {
             self.apply(a, event_loop);
         }
         if std::mem::take(&mut self.pending_fit) {
-            self.fit();
+            self.fit_now();
         }
         if self.flags_dirty {
             self.renderer.set_flags(&self.gpu, &self.flags);
@@ -615,7 +918,10 @@ impl AppState {
         // Debug/CI aids:
         //   STEPPER_CAPTURE=out.png  render the loaded model, save a PNG, exit.
         //   STEPPER_BENCH=N          orbit for N frames without vsync, print fps, exit.
-        let ready = self.doc.is_some() || self.error.is_some();
+        // A document (or its error) is in, or nothing is coming.
+        let ready = self.doc.is_some()
+            || self.error.is_some()
+            || (self.loading.is_none() && self.startup_hold.is_none());
         let capture = std::env::var_os("STEPPER_CAPTURE")
             .map(PathBuf::from)
             .filter(|_| ready);
@@ -623,7 +929,8 @@ impl AppState {
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|_| ready);
-        if ready && self.capture_frames == 0 {
+        if self.doc.is_some() && !self.first_model_frame {
+            self.first_model_frame = true;
             eprintln!(
                 "first model frame {:.0} ms after launch",
                 START
@@ -651,8 +958,36 @@ impl AppState {
                         .map(|d| d.scene.nodes[n as usize].name.clone()))
                 );
             }
+            // STEPPER_RCLICK=fx,fy opens the context menu there.
+            if let Some((fx, fy)) = std::env::var("STEPPER_RCLICK").ok().and_then(|v| {
+                let (a, b) = v.split_once(',')?;
+                Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+            }) {
+                self.open_menu(Vec2::new(fx, fy) * self.viewport());
+            }
+            // STEPPER_VIEW=x,y,z looks from that direction (as a view cube click).
+            if let Some(d) = std::env::var("STEPPER_VIEW").ok().and_then(|v| {
+                let c: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                (c.len() == 3).then(|| Vec3::new(c[0], c[1], c[2]))
+            }) {
+                self.view_from(d);
+            }
+            // STEPPER_EXPLODE=amount[,x|y|z] explodes before the capture.
+            if let Ok(v) = std::env::var("STEPPER_EXPLODE") {
+                let mut it = v.split(',');
+                self.style.explode = it.next().and_then(|a| a.trim().parse().ok()).unwrap_or(0.0);
+                self.ui.explode_mode = match it.next().map(str::trim) {
+                    Some("x") => ui::ExplodeMode::X,
+                    Some("y") => ui::ExplodeMode::Y,
+                    Some("z") => ui::ExplodeMode::Z,
+                    _ => ui::ExplodeMode::Radial,
+                };
+                self.update_explode();
+            }
         }
-        let shoot = capture.as_deref().filter(|_| self.capture_frames >= 4);
+        let shoot = capture
+            .as_deref()
+            .filter(|_| self.capture_frames >= 4 && self.anim.is_none());
         let t_frame = Instant::now();
         self.frames_drawn += 1;
         self.renderer.render(
@@ -736,9 +1071,23 @@ impl AppState {
             ui::Action::Open => self.open_dialog(),
             ui::Action::Fit => self.fit(),
             ui::Action::View(v) => self.set_view(v),
+            ui::Action::ViewFrom(d) => self.view_from(d),
+            ui::Action::Orbit(d) => {
+                self.anim = None;
+                let ppp = self.egui_ctx.pixels_per_point();
+                let vh = self.gpu.config.height as f32;
+                let pivot = self.cam.target;
+                self.cam.orbit(Vec2::new(d.x, d.y) * ppp, vh, pivot);
+                self.window.request_redraw();
+            }
             ui::Action::Select(n) => self.select(n),
             ui::Action::Hide(n, h) => self.set_hidden(n, h),
+            ui::Action::Isolate(n) => self.isolate(n),
             ui::Action::ShowAll => self.show_all(),
+            ui::Action::ExplodeMode => self.update_explode(),
+            ui::Action::Undo => self.undo_visibility(),
+            ui::Action::Redo => self.redo_visibility(),
+            ui::Action::CloseMenu => self.close_menu(),
             ui::Action::Quit => event_loop.exit(),
             ui::Action::Redraw => self.window.request_redraw(),
         }
