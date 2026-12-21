@@ -204,6 +204,21 @@ impl Surface {
         }
     }
 
+    /// Point and unit normal in one evaluation (one basis-function pass for
+    /// NURBS instead of two).
+    pub fn eval_normal(&self, u: f64, v: f64) -> (DVec3, DVec3) {
+        match self {
+            Surface::Nurbs(_) | Surface::Revolution(_) | Surface::Extrusion(_) => {
+                let (p, su, sv) = self.eval_d1(u, v);
+                match su.cross(sv).try_normalize() {
+                    Some(n) => (p, n),
+                    None => (p, self.normal(u, v)),
+                }
+            }
+            _ => (self.eval(u, v), self.normal(u, v)),
+        }
+    }
+
     /// Point and partial derivatives (Su, Sv).
     pub fn eval_d1(&self, u: f64, v: f64) -> (DVec3, DVec3, DVec3) {
         match self {
@@ -421,10 +436,10 @@ impl Surface {
                 let mut su = 0.0;
                 let mut sv = 0.0;
                 let mut n = 0.0;
-                for i in 0..5 {
-                    for j in 0..5 {
-                        let u = bbox.min.x + (bbox.max.x - bbox.min.x) * (i as f64 + 0.5) / 5.0;
-                        let v = bbox.min.y + (bbox.max.y - bbox.min.y) * (j as f64 + 0.5) / 5.0;
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let u = bbox.min.x + (bbox.max.x - bbox.min.x) * (i as f64 + 0.5) / 3.0;
+                        let v = bbox.min.y + (bbox.max.y - bbox.min.y) * (j as f64 + 0.5) / 3.0;
                         let (_, du, dv) = self.eval_d1(u, v);
                         su += du.length();
                         sv += dv.length();
@@ -600,6 +615,9 @@ pub struct Projector<'a> {
     pu: Option<f64>,
     pv: Option<f64>,
     scale: f64,
+    /// Partials at the parameter returned by the last `project`, when it
+    /// had to evaluate them anyway (Newton-based surfaces).
+    d1: Option<(DVec3, DVec3)>,
 }
 
 impl<'a> Projector<'a> {
@@ -615,12 +633,21 @@ impl<'a> Projector<'a> {
             pu: surf.period_u(),
             pv: surf.period_v(),
             scale: surf.scale_hint(),
+            d1: None,
         }
+    }
+
+    /// Partial derivatives (Su, Sv) at the parameter the last `project` call
+    /// returned, if that call computed them; saves callers an evaluation.
+    #[inline]
+    pub fn last_derivs(&self) -> Option<(DVec3, DVec3)> {
+        self.d1
     }
 
     /// Parameters of `p` (assumed on or near the surface). `hint` is the
     /// parameter of a nearby point, used as Newton start when available.
     pub fn project(&mut self, p: DVec3, hint: Option<DVec2>) -> DVec2 {
+        self.d1 = None;
         let s = self.surf;
         match s {
             Surface::Plane(f) => {
@@ -649,7 +676,9 @@ impl<'a> Projector<'a> {
                 let n = self.inner.as_mut().unwrap();
                 let uv = n.project(p, hint);
                 let q = p - o.base.normal(uv.x, uv.y) * o.dist;
-                n.project(q, Some(uv))
+                let r = n.project(q, Some(uv));
+                self.d1 = None;
+                r
             }
             Surface::Revolution(r) => {
                 let init = hint.or_else(|| {
@@ -688,25 +717,35 @@ impl<'a> Projector<'a> {
             }
             Surface::Nurbs(_) => {
                 if let Some(h) = hint {
-                    let (uv, err) = self.newton(p, h);
+                    let (uv, err, d1) = self.newton(p, h);
                     if err <= self.scale * 1e-6 {
+                        self.d1 = Some(d1);
                         return uv;
                     }
                 }
                 let init = self.grid_nearest(p);
-                self.newton(p, init).0
+                let (uv, _, d1) = self.newton(p, init);
+                self.d1 = Some(d1);
+                uv
             }
         }
     }
 
     fn newton_with_fallback(&mut self, p: DVec3, init: DVec2) -> DVec2 {
-        let (uv, err) = self.newton(p, init);
+        let (uv, err, d1) = self.newton(p, init);
         if err <= self.scale * 1e-6 || !matches!(self.surf, Surface::Revolution(_)) {
+            self.d1 = Some(d1);
             return uv;
         }
         let g = self.grid_nearest(p);
-        let (uv2, err2) = self.newton(p, g);
-        if err2 < err { uv2 } else { uv }
+        let (uv2, err2, d2) = self.newton(p, g);
+        if err2 < err {
+            self.d1 = Some(d2);
+            uv2
+        } else {
+            self.d1 = Some(d1);
+            uv
+        }
     }
 
     fn grid_nearest(&mut self, p: DVec3) -> DVec2 {
@@ -762,8 +801,8 @@ impl<'a> Projector<'a> {
         out
     }
 
-    /// Gauss-Newton on |S(u,v) - p|^2; returns (uv, distance).
-    fn newton(&self, p: DVec3, mut uv: DVec2) -> (DVec2, f64) {
+    /// Gauss-Newton on |S(u,v) - p|^2; returns (uv, distance, (Su, Sv)).
+    fn newton(&self, p: DVec3, mut uv: DVec2) -> (DVec2, f64, (DVec3, DVec3)) {
         let s = self.surf;
         let (ur, vr) = (s.u_range(), s.v_range());
         let clamp = |mut q: DVec2| {
@@ -784,6 +823,8 @@ impl<'a> Projector<'a> {
         uv = clamp(uv);
         let (mut pt, mut su, mut sv) = s.eval_d1(uv.x, uv.y);
         let mut err = pt.distance(p);
+        let tiny = 1e-10 * (1.0 + self.scale);
+        let tiny2 = tiny * tiny;
         for _ in 0..24 {
             let r = p - pt;
             let a11 = su.dot(su);
@@ -801,6 +842,13 @@ impl<'a> Projector<'a> {
             } else {
                 break;
             };
+            // Converged: the step would move the point by a negligible
+            // amount, so take it without paying for another evaluation (the
+            // partials barely change over such a step).
+            if (su * step.x + sv * step.y).length_squared() <= tiny2 {
+                uv = clamp(uv + step);
+                break;
+            }
             // Damped update: halve until the residual decreases.
             let mut lambda = 1.0;
             let mut improved = false;
@@ -824,6 +872,6 @@ impl<'a> Projector<'a> {
                 break;
             }
         }
-        (uv, err)
+        (uv, err, (su, sv))
     }
 }

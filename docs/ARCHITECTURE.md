@@ -55,8 +55,11 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
 - **Kernel and tessellator.**
   - Edges are discretized once per part, so adjacent faces share boundary points and the mesh is watertight.
   - Each face's loops are mapped to the surface's (u, v) parameter space, including closed surfaces with seams, poles, and windings that close at a pole.
-  - Faces are triangulated with metric-scaled constrained Delaunay (spade). Interior points come from a curvature grid.
-  - Over a 310-file corpus (895k faces), 0.003% of faces fail. A failed face is skipped and reported; it never blocks the file.
+  - Faces are triangulated with metric-scaled constrained Delaunay (spade). Interior points come from a curvature grid, clipped to the face by scanline.
+  - A face with one loop, no interior grid points and at most 96 boundary points (most of a PCB assembly) skips the CDT: ear clipping plus Lawson flips give the same Delaunay mesh, faster.
+  - Interior grid points get a 1e-12 deterministic jitter before the CDT. A regular grid is all cocircular, which would push every Delaunay predicate into exact arithmetic.
+  - Every result is checked against the boundary's vector area, which any correct triangulation of the face reproduces. If it fails, the face is triangulated once more with the boundary jittered too, and the better mesh is kept.
+  - Over a 303-file STEP corpus (866k faces), 31 faces fail (0.004%); over 85 Parasolid files (461k faces), 104 (0.02%). A failed face is skipped and reported; it never blocks the file.
 - **Renderer.**
   - A part used once is transformed to world space and merged into one big draw. A part used two or more times is GPU-instanced, so 1,155 instances cost 149 draws.
   - Vertices are 28 bytes: position f32×3, normal snorm16×4, colour RGBA8, object id.
@@ -71,13 +74,15 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
 
 ## Measured (Apple M1 Max, release build)
 
-| File | Size | Parse+build | Tessellate | Upload | Triangles | Draws |
-|---|---|---|---|---|---|---|
-| KiCad board assembly | 22 MB | 31 ms | 39 ms | 4 ms | 439k | 149 |
-| Creo assembly (M2V) | 114 MB | 137 ms | 114 ms | 22 ms | 817k | 88 |
-| Large structure (14 parts, 44k faces) | 109 MB | 133 ms | 240 ms | — | 1.05M | 10 |
+Load time on the CPU, minimum of 30 runs of `stepper-bench`:
 
-- Launch to first frame with the model, opening the 22 MB board from Finder: about 250 ms. About 140 ms of that is AppKit launch and about 30 ms is window creation.
+| File | Size | Parse | Build | Tessellate | Total | Triangles |
+|---|---|---|---|---|---|---|
+| KiCad board assembly (753 parts, 3,143 instances) | 84 MB | 19 ms | 6 ms | 22 ms | 50 ms | 650k |
+| KiCad board assembly (128 parts, 1,054 instances) | 18 MB | 5 ms | 2 ms | 16 ms | 24 ms | 432k |
+| Creo assembly (M2V, 3,955 parts) | 114 MB | 28 ms | 13 ms | 57 ms | 104 ms | 817k |
+
+- Launch to first frame with the model, opening the 84 MB board: about 240 ms. About 190 ms of that is AppKit launch, window creation and the first display pass; the 50 ms load runs alongside it.
 - Orbiting holds the display rate (120 Hz ProMotion).
 - GPU headroom, measured offscreen at 2800×1800 with 4× MSAA and no vsync (`STEPPER_BENCH`):
 

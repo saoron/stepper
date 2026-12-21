@@ -9,6 +9,10 @@ use glam::{DVec3, DVec4};
 /// Highest degree we evaluate. STEP allows more, real files stay well below.
 pub const MAX_DEGREE: usize = 25;
 const MAXN: usize = MAX_DEGREE + 1;
+/// Scratch size for the degrees real files use (up to 7). Evaluation is
+/// monomorphised for it so the basis arrays stay tiny: zero-filling
+/// `MAXN`-sized arrays cost more than the arithmetic for a cubic.
+const SMALL: usize = 8;
 
 /// Find the knot span index `i` with `knots[i] <= t < knots[i+1]`,
 /// clamped to the valid range `[p, n-1]` where `n` is the control count.
@@ -44,10 +48,17 @@ fn find_span(knots: &[f64], p: usize, n: usize, t: f64) -> usize {
 
 /// Basis values `n[0..=p]` and first derivatives `d[0..=p]` on span `i`.
 #[inline]
-fn basis_d1(knots: &[f64], i: usize, p: usize, t: f64, n: &mut [f64; MAXN], d: &mut [f64; MAXN]) {
-    let mut left = [0.0f64; MAXN];
-    let mut right = [0.0f64; MAXN];
-    let mut lower = [0.0f64; MAXN]; // degree p-1 values
+fn basis_d1<const N: usize>(
+    knots: &[f64],
+    i: usize,
+    p: usize,
+    t: f64,
+    n: &mut [f64; N],
+    d: &mut [f64; N],
+) {
+    let mut left = [0.0f64; N];
+    let mut right = [0.0f64; N];
+    let mut lower = [0.0f64; N]; // degree p-1 values
     n[0] = 1.0;
     for j in 1..=p {
         if j == p {
@@ -90,9 +101,9 @@ fn basis_d1(knots: &[f64], i: usize, p: usize, t: f64, n: &mut [f64; MAXN], d: &
 }
 
 #[inline]
-fn basis(knots: &[f64], i: usize, p: usize, t: f64, n: &mut [f64; MAXN]) {
-    let mut left = [0.0f64; MAXN];
-    let mut right = [0.0f64; MAXN];
+fn basis<const N: usize>(knots: &[f64], i: usize, p: usize, t: f64, n: &mut [f64; N]) {
+    let mut left = [0.0f64; N];
+    let mut right = [0.0f64; N];
     n[0] = 1.0;
     for j in 1..=p {
         left[j] = t - knots[i + 1 - j];
@@ -184,10 +195,28 @@ impl NurbsCurve {
     }
 
     pub fn eval(&self, t: f64) -> DVec3 {
+        if self.degree < SMALL {
+            self.eval_n::<SMALL>(t)
+        } else {
+            self.eval_n::<MAXN>(t)
+        }
+    }
+
+    /// Point and first derivative.
+    pub fn eval_d1(&self, t: f64) -> (DVec3, DVec3) {
+        if self.degree < SMALL {
+            self.eval_d1_n::<SMALL>(t)
+        } else {
+            self.eval_d1_n::<MAXN>(t)
+        }
+    }
+
+    #[inline(always)]
+    fn eval_n<const N: usize>(&self, t: f64) -> DVec3 {
         let p = self.degree;
         let n = self.ctrl.len();
         let span = find_span(&self.knots, p, n, t);
-        let mut b = [0.0; MAXN];
+        let mut b = [0.0; N];
         basis(&self.knots, span, p, t, &mut b);
         let mut acc = DVec4::ZERO;
         for k in 0..=p {
@@ -196,13 +225,13 @@ impl NurbsCurve {
         acc.truncate() / acc.w
     }
 
-    /// Point and first derivative.
-    pub fn eval_d1(&self, t: f64) -> (DVec3, DVec3) {
+    #[inline(always)]
+    fn eval_d1_n<const N: usize>(&self, t: f64) -> (DVec3, DVec3) {
         let p = self.degree;
         let n = self.ctrl.len();
         let span = find_span(&self.knots, p, n, t);
-        let mut b = [0.0; MAXN];
-        let mut db = [0.0; MAXN];
+        let mut b = [0.0; N];
+        let mut db = [0.0; N];
         basis_d1(&self.knots, span, p, t, &mut b, &mut db);
         let mut a = DVec4::ZERO;
         let mut da = DVec4::ZERO;
@@ -289,11 +318,29 @@ impl NurbsSurface {
     }
 
     pub fn eval(&self, u: f64, v: f64) -> DVec3 {
+        if self.degree_u < SMALL && self.degree_v < SMALL {
+            self.eval_n::<SMALL>(u, v)
+        } else {
+            self.eval_n::<MAXN>(u, v)
+        }
+    }
+
+    /// Point and first partial derivatives.
+    pub fn eval_d1(&self, u: f64, v: f64) -> (DVec3, DVec3, DVec3) {
+        if self.degree_u < SMALL && self.degree_v < SMALL {
+            self.eval_d1_n::<SMALL>(u, v)
+        } else {
+            self.eval_d1_n::<MAXN>(u, v)
+        }
+    }
+
+    #[inline(always)]
+    fn eval_n<const N: usize>(&self, u: f64, v: f64) -> DVec3 {
         let (pu, pv) = (self.degree_u, self.degree_v);
         let su = find_span(&self.knots_u, pu, self.nu, u);
         let sv = find_span(&self.knots_v, pv, self.nv, v);
-        let mut bu = [0.0; MAXN];
-        let mut bv = [0.0; MAXN];
+        let mut bu = [0.0; N];
+        let mut bv = [0.0; N];
         basis(&self.knots_u, su, pu, u, &mut bu);
         basis(&self.knots_v, sv, pv, v, &mut bv);
         let mut acc = DVec4::ZERO;
@@ -308,15 +355,15 @@ impl NurbsSurface {
         acc.truncate() / acc.w
     }
 
-    /// Point and first partial derivatives.
-    pub fn eval_d1(&self, u: f64, v: f64) -> (DVec3, DVec3, DVec3) {
+    #[inline(always)]
+    fn eval_d1_n<const N: usize>(&self, u: f64, v: f64) -> (DVec3, DVec3, DVec3) {
         let (pu, pv) = (self.degree_u, self.degree_v);
         let su = find_span(&self.knots_u, pu, self.nu, u);
         let sv = find_span(&self.knots_v, pv, self.nv, v);
-        let mut bu = [0.0; MAXN];
-        let mut dbu = [0.0; MAXN];
-        let mut bv = [0.0; MAXN];
-        let mut dbv = [0.0; MAXN];
+        let mut bu = [0.0; N];
+        let mut dbu = [0.0; N];
+        let mut bv = [0.0; N];
+        let mut dbv = [0.0; N];
         basis_d1(&self.knots_u, su, pu, u, &mut bu, &mut dbu);
         basis_d1(&self.knots_v, sv, pv, v, &mut bv, &mut dbv);
         let mut a = DVec4::ZERO;

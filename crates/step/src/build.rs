@@ -3,6 +3,7 @@
 use crate::entities::{BsCurve, BsSurface, Ent, Id, Implicit};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use stepper_kernel::glam::{DMat4, DVec3, DVec4};
 use stepper_kernel::nurbs::expand_knots;
 use stepper_kernel::surface::{Extrusion, NurbsSurf, Offset, Revolution};
@@ -18,30 +19,74 @@ pub struct Db {
 }
 
 enum IdMap {
-    Dense(Vec<u32>),
+    /// Index + 1 per id (0 = absent); filled in parallel.
+    Dense(Vec<AtomicU32>),
     Sparse(FxHashMap<Id, u32>),
 }
 
 static OTHER: Ent = Ent::Other;
 
 impl Db {
-    pub fn new(pairs: Vec<(Id, Ent)>) -> Db {
-        let max = pairs.iter().map(|p| p.0).max().unwrap_or(0) as usize;
-        let n = pairs.len();
-        let (ids, ents): (Vec<Id>, Vec<Ent>) = pairs.into_iter().unzip();
-        let map = if max < n * 8 + 1024 {
-            let mut v = vec![u32::MAX; max + 1];
-            for (i, &id) in ids.iter().enumerate() {
-                v[id as usize] = i as u32;
-            }
-            IdMap::Dense(v)
+    /// Assemble from per-chunk `(ids, entities)` in file order. Entities are
+    /// moved into one array and the id map is filled in parallel; with
+    /// duplicate ids the last record wins, as in a sequential read.
+    pub fn from_chunks(parts: Vec<(Vec<Id>, Vec<Ent>)>) -> Db {
+        let n: usize = parts.iter().map(|p| p.0.len()).sum();
+        let max = parts
+            .iter()
+            .map(|p| p.0.iter().copied().max().unwrap_or(0))
+            .max()
+            .unwrap_or(0) as usize;
+        let mut offs = Vec::with_capacity(parts.len());
+        let mut o = 0usize;
+        for p in &parts {
+            offs.push(o);
+            o += p.0.len();
+        }
+        let dense = max < n * 8 + 1024;
+        let map: Vec<AtomicU32> = if dense {
+            (0..=max).map(|_| AtomicU32::new(0)).collect()
         } else {
-            IdMap::Sparse(
-                ids.iter()
-                    .enumerate()
-                    .map(|(i, &id)| (id, i as u32))
-                    .collect(),
-            )
+            Vec::new()
+        };
+        let mut ents: Vec<Ent> = Vec::with_capacity(n);
+        let mut ids: Vec<Id> = Vec::with_capacity(n);
+        {
+            let mut es = &mut ents.spare_capacity_mut()[..n];
+            let mut is = &mut ids.spare_capacity_mut()[..n];
+            let mut jobs = Vec::with_capacity(parts.len());
+            for (p, &off) in parts.into_iter().zip(&offs) {
+                let k = p.0.len();
+                let (a, r) = std::mem::take(&mut es).split_at_mut(k);
+                es = r;
+                let (b, r) = std::mem::take(&mut is).split_at_mut(k);
+                is = r;
+                jobs.push((p, a, b, off));
+            }
+            jobs.into_par_iter().for_each(|((pid, pent), de, di, off)| {
+                if dense {
+                    for (k, &id) in pid.iter().enumerate() {
+                        map[id as usize].fetch_max((off + k + 1) as u32, Ordering::Relaxed);
+                    }
+                }
+                for (d, s) in di.iter_mut().zip(pid) {
+                    d.write(s);
+                }
+                for (d, s) in de.iter_mut().zip(pent) {
+                    d.write(s);
+                }
+            });
+        }
+        // SAFETY: the chunks' lengths sum to `n` and every slot of both
+        // arrays was written exactly once above.
+        unsafe {
+            ents.set_len(n);
+            ids.set_len(n);
+        }
+        let map = if dense {
+            IdMap::Dense(map)
+        } else {
+            IdMap::Sparse(ids.iter().enumerate().map(|(i, &id)| (id, i as u32)).collect())
         };
         Db { ents, ids, map }
     }
@@ -49,7 +94,9 @@ impl Db {
     #[inline]
     pub fn get(&self, id: Id) -> &Ent {
         let i = match &self.map {
-            IdMap::Dense(v) => v.get(id as usize).copied().unwrap_or(u32::MAX),
+            IdMap::Dense(v) => v
+                .get(id as usize)
+                .map_or(u32::MAX, |x| x.load(Ordering::Relaxed).wrapping_sub(1)),
             IdMap::Sparse(m) => m.get(&id).copied().unwrap_or(u32::MAX),
         };
         self.ents.get(i as usize).unwrap_or(&OTHER)
@@ -57,6 +104,12 @@ impl Db {
 
     pub fn iter(&self) -> impl Iterator<Item = (Id, &Ent)> {
         self.ids.iter().copied().zip(self.ents.iter())
+    }
+
+    /// Record `i` (index into `ents`) with its id.
+    #[inline]
+    fn at(&self, i: u32) -> (Id, &Ent) {
+        (self.ids[i as usize], &self.ents[i as usize])
     }
 
     fn point(&self, id: Id) -> Option<DVec3> {
@@ -555,7 +608,58 @@ fn is_geometry(e: &Ent) -> bool {
     )
 }
 
+/// Indices of the records the structure pass looks at, in file order; one
+/// parallel sweep instead of a sequential pass over every record per kind.
+#[derive(Default)]
+struct Kinds {
+    styled: Vec<u32>,
+    invisible: Vec<u32>,
+    reps: Vec<u32>,
+    rep_rels: Vec<u32>,
+    shape_def_reps: Vec<u32>,
+    ctx_dep: Vec<u32>,
+}
+
+impl Kinds {
+    fn of(db: &Db) -> Kinds {
+        const CHUNK: usize = 1 << 16;
+        let parts: Vec<Kinds> = db
+            .ents
+            .par_chunks(CHUNK)
+            .enumerate()
+            .map(|(c, ents)| {
+                let mut k = Kinds::default();
+                let base = (c * CHUNK) as u32;
+                for (i, e) in ents.iter().enumerate() {
+                    let i = base + i as u32;
+                    match e {
+                        Ent::StyledItem { .. } => k.styled.push(i),
+                        Ent::Invisibility(_) => k.invisible.push(i),
+                        Ent::ShapeRep { .. } => k.reps.push(i),
+                        Ent::RepRel { .. } => k.rep_rels.push(i),
+                        Ent::ShapeDefRep { .. } => k.shape_def_reps.push(i),
+                        Ent::CtxDepShapeRep { .. } => k.ctx_dep.push(i),
+                        _ => {}
+                    }
+                }
+                k
+            })
+            .collect();
+        let mut k = Kinds::default();
+        for p in parts {
+            k.styled.extend(p.styled);
+            k.invisible.extend(p.invisible);
+            k.reps.extend(p.reps);
+            k.rep_rels.extend(p.rep_rels);
+            k.shape_def_reps.extend(p.shape_def_reps);
+            k.ctx_dep.extend(p.ctx_dep);
+        }
+        k
+    }
+}
+
 pub fn build_model(db: &Db) -> Model {
+    let kinds = Kinds::of(db);
     let mut model = Model {
         unit_to_mm: 1.0,
         ..Default::default()
@@ -609,7 +713,7 @@ pub fn build_model(db: &Db) -> Model {
     let mut colors: FxHashMap<Id, Rgba> = FxHashMap::default();
     let mut styled_items: FxHashMap<Id, Id> = FxHashMap::default();
     let mut hidden: FxHashSet<Id> = FxHashSet::default();
-    for (id, e) in db.iter() {
+    for (id, e) in kinds.styled.iter().map(|&i| db.at(i)) {
         if let Ent::StyledItem { styles, item } = e {
             styled_items.insert(id, *item);
             if let Some(c) = styles.iter().find_map(|&s| resolve_colour(db, s, 0)) {
@@ -617,7 +721,7 @@ pub fn build_model(db: &Db) -> Model {
             }
         }
     }
-    for (_, e) in db.iter() {
+    for (_, e) in kinds.invisible.iter().map(|&i| db.at(i)) {
         if let Ent::Invisibility(items) = e {
             for i in items {
                 hidden.insert(styled_items.get(i).copied().unwrap_or(*i));
@@ -626,18 +730,14 @@ pub fn build_model(db: &Db) -> Model {
     }
 
     // Representations and their groups (reps linked without a transform).
-    let reps: Vec<Id> = db
-        .iter()
-        .filter(|(_, e)| matches!(e, Ent::ShapeRep { .. }))
-        .map(|(id, _)| id)
-        .collect();
+    let reps: Vec<Id> = kinds.reps.iter().map(|&i| db.ids[i as usize]).collect();
     let rep_idx: FxHashMap<Id, u32> = reps
         .iter()
         .enumerate()
         .map(|(i, &r)| (r, i as u32))
         .collect();
     let mut uf = Uf((0..reps.len() as u32).collect());
-    for (_, e) in db.iter() {
+    for (_, e) in kinds.rep_rels.iter().map(|&i| db.at(i)) {
         if let Ent::RepRel {
             rep1,
             rep2,
@@ -666,7 +766,7 @@ pub fn build_model(db: &Db) -> Model {
     };
     let mut pd_groups: FxHashMap<Id, Vec<u32>> = FxHashMap::default();
     let mut group_name: FxHashMap<u32, String> = FxHashMap::default();
-    for (_, e) in db.iter() {
+    for (_, e) in kinds.shape_def_reps.iter().map(|&i| db.at(i)) {
         if let Ent::ShapeDefRep { def, rep } = e {
             if let (Ent::ProductDefShape { def: pd }, Some(&ri)) = (db.get(*def), rep_idx.get(rep))
             {
@@ -682,7 +782,7 @@ pub fn build_model(db: &Db) -> Model {
     // Placements: (parent group, child group, transform, name).
     let mut placements: Vec<(u32, u32, DMat4, Option<String>)> = Vec::new();
     let mut rel_nauo: FxHashMap<Id, Id> = FxHashMap::default();
-    for (_, e) in db.iter() {
+    for (_, e) in kinds.ctx_dep.iter().map(|&i| db.at(i)) {
         if let Ent::CtxDepShapeRep { rel, pds } = e {
             if let Ent::ProductDefShape { def } = db.get(*pds) {
                 if matches!(db.get(*def), Ent::Nauo { .. }) {
@@ -691,7 +791,7 @@ pub fn build_model(db: &Db) -> Model {
             }
         }
     }
-    for (id, e) in db.iter() {
+    for (id, e) in kinds.rep_rels.iter().map(|&i| db.at(i)) {
         let Ent::RepRel {
             rep1,
             rep2,
@@ -774,7 +874,7 @@ pub fn build_model(db: &Db) -> Model {
     let pd_linked: FxHashSet<u32> = pd_groups.values().flatten().copied().collect();
     let placed: FxHashSet<u32> = placements.iter().map(|p| p.1).collect();
     let mut aspect_only: FxHashSet<u32> = FxHashSet::default();
-    for (_, e) in db.iter() {
+    for (_, e) in kinds.shape_def_reps.iter().map(|&i| db.at(i)) {
         if let Ent::ShapeDefRep { def, rep } = e {
             if !matches!(db.get(*def), Ent::ProductDefShape { .. }) {
                 if let Some(&ri) = rep_idx.get(rep) {

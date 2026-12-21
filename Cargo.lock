@@ -2783,6 +2783,7 @@ dependencies = [
 name = "stepper-loader"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "memmap2",
  "rayon",
  "stepper-kernel",
@@ -2795,6 +2796,7 @@ name = "stepper-step"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "memmap2",
  "rayon",
  "rustc-hash 2.1.5",
  "stepper-kernel",

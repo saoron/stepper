@@ -28,7 +28,8 @@ pub enum UserEvent {
     Open(PathBuf),
     /// The OS launched us without documents: no reason to hold the first frame.
     LaunchedEmpty,
-    Loaded(Box<LoadOutcome>),
+    /// A load finished; its outcome is waiting in `LOADS`.
+    Loaded,
 }
 
 pub struct LoadOutcome {
@@ -96,8 +97,6 @@ struct App {
     pending: Vec<PathBuf>,
     launched_empty: bool,
     want_window: bool,
-    /// Results that arrived before the window existed (e.g. fast failures).
-    early: Vec<LoadOutcome>,
 }
 
 impl AppState {
@@ -569,7 +568,20 @@ impl AppState {
         }
     }
 
+    /// Adopt finished loads. Called from the wake-up event and at the start
+    /// of every frame: AppKit may run a redraw before it delivers user events
+    /// (it does while the first window opens), and that frame should already
+    /// show the model.
+    fn take_loads(&mut self) {
+        for o in take_loads() {
+            trace("load adopted");
+            self.startup_hold = None;
+            self.loaded(o);
+        }
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        self.take_loads();
         if let Some(until) = self.startup_hold {
             if Instant::now() < until && self.doc.is_none() {
                 self.next_repaint = Some(until);
@@ -750,10 +762,9 @@ impl ApplicationHandler<UserEvent> for App {
                 start_load(p.clone());
                 self.pending.push(p);
             }
-            (UserEvent::Loaded(o), Some(s)) => {
+            (UserEvent::Loaded, Some(s)) => {
                 trace("loaded event");
-                s.startup_hold = None;
-                s.loaded(*o)
+                s.take_loads();
             }
             (UserEvent::LaunchedEmpty, Some(s)) => {
                 if s.startup_hold.take().is_some() {
@@ -761,7 +772,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             (UserEvent::LaunchedEmpty, None) => self.launched_empty = true,
-            (UserEvent::Loaded(o), None) => self.early.push(*o),
+            // Picked up when the window is created.
+            (UserEvent::Loaded, None) => {}
         }
     }
 
@@ -783,9 +795,7 @@ impl ApplicationHandler<UserEvent> for App {
             for p in self.pending.drain(..) {
                 s.loading_started(p);
             }
-            for o in self.early.drain(..) {
-                s.loaded(o);
-            }
+            s.take_loads();
             self.state = Some(s);
         }
         let Some(s) = self.state.as_mut() else { return };
@@ -831,6 +841,13 @@ impl<T: Clone> Slot<T> {
 static DEVICE: Slot<wgpu::Device> = Slot::new();
 static PROXY: Slot<EventLoopProxy<UserEvent>> = Slot::new();
 
+/// Finished loads, in completion order (see `AppState::take_loads`).
+static LOADS: std::sync::Mutex<Vec<LoadOutcome>> = std::sync::Mutex::new(Vec::new());
+
+fn take_loads() -> Vec<LoadOutcome> {
+    std::mem::take(&mut *LOADS.lock().unwrap())
+}
+
 pub fn trace(what: &str) {
     if std::env::var_os("STEPPER_TRACE").is_some() {
         eprintln!(
@@ -861,13 +878,12 @@ fn start_load(path: PathBuf) {
                 std::thread::spawn(move || drop(meshes));
                 (scene, model)
             });
-            let _ = PROXY
-                .wait()
-                .send_event(UserEvent::Loaded(Box::new(LoadOutcome {
-                    path,
-                    result,
-                    elapsed: t.elapsed(),
-                })));
+            LOADS.lock().unwrap().push(LoadOutcome {
+                path,
+                result,
+                elapsed: t.elapsed(),
+            });
+            let _ = PROXY.wait().send_event(UserEvent::Loaded);
         })
         .expect("spawn loader");
 }
@@ -885,9 +901,11 @@ fn main() {
     for p in &pending {
         start_load(p.clone());
     }
+    trace("main");
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .expect("event loop");
+    trace("event loop built");
     let proxy = event_loop.create_proxy();
     PROXY.publish(proxy.clone());
     #[cfg(target_os = "macos")]
@@ -905,7 +923,7 @@ fn main() {
         pending,
         launched_empty: false,
         want_window: false,
-        early: Vec::new(),
     };
+    trace("run_app");
     event_loop.run_app(&mut app).expect("run");
 }

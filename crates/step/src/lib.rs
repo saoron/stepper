@@ -42,22 +42,20 @@ pub fn is_step(buf: &[u8]) -> bool {
 pub fn parse_db(buf: &[u8]) -> Result<build::Db, StepError> {
     let (start, end) = lexer::data_section(buf).ok_or(StepError::NotStep)?;
     let chunks = lexer::split_chunks(buf, start, end, rayon::current_num_threads() * 4);
-    let parts: Vec<Vec<(u32, entities::Ent)>> = chunks
+    let parts: Vec<(Vec<u32>, Vec<entities::Ent>)> = chunks
         .par_iter()
         .map(|&(s, e)| {
-            let mut out = Vec::with_capacity((e - s) / 60);
+            let cap = (e - s) / 60;
+            let (mut ids, mut ents) = (Vec::with_capacity(cap), Vec::with_capacity(cap));
             lexer::scan(buf, s, e, |r| {
                 let body = &buf[r.start as usize..r.end as usize];
-                out.push((r.id, entities::parse_entity(body)));
+                ids.push(r.id);
+                ents.push(entities::parse_entity(body));
             });
-            out
+            (ids, ents)
         })
         .collect();
-    let mut all = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
-    for p in parts {
-        all.extend(p);
-    }
-    Ok(build::Db::new(all))
+    Ok(build::Db::from_chunks(parts))
 }
 
 /// Parse STEP bytes into a model (geometry not yet tessellated).

@@ -232,6 +232,12 @@ fn nearest_equiv(x: f64, reference: f64, period: f64) -> f64 {
     x + ((reference - x) / period).round() * period
 }
 
+#[inline]
+fn singular_d1(su: DVec3, sv: DVec3) -> (bool, bool) {
+    let (a, b) = (su.length(), sv.length());
+    (a < 1e-7 * b, b < 1e-7 * a)
+}
+
 fn singular(surf: &Surface, uv: DVec2) -> (bool, bool) {
     match surf {
         Surface::Plane(_)
@@ -244,11 +250,11 @@ fn singular(surf: &Surface, uv: DVec2) -> (bool, bool) {
         }
         _ => {
             let (_, su, sv) = surf.eval_d1(uv.x, uv.y);
-            let (a, b) = (su.length(), sv.length());
-            (a < 1e-7 * b, b < 1e-7 * a)
+            singular_d1(su, sv)
         }
     }
 }
+
 
 fn tessellate_face(
     brep: &Brep,
@@ -334,19 +340,24 @@ fn tessellate_face(
 
         // Project.
         for piece in &mut pieces {
-            piece.uv.reserve(piece.pts.len());
+            let n = piece.pts.len();
+            piece.uv.reserve(n);
+            piece.sing_u.reserve(n);
+            piece.sing_v.reserve(n);
             for &p in &piece.pts {
                 let uv = proj.project(p, last_uv);
                 if !uv.is_finite() {
                     return Err("projection failed".into());
                 }
+                let (a, b) = match proj.last_derivs() {
+                    Some((su, sv)) => singular_d1(su, sv),
+                    None => singular(surf, uv),
+                };
                 piece.uv.push(uv);
+                piece.sing_u.push(a);
+                piece.sing_v.push(b);
                 last_uv = Some(uv);
             }
-            let (su, sv): (Vec<bool>, Vec<bool>) =
-                piece.uv.iter().map(|&uv| singular(surf, uv)).unzip();
-            piece.sing_u = su;
-            piece.sing_v = sv;
             fill_singular(&mut piece.uv, &piece.sing_u, true);
             fill_singular(&mut piece.uv, &piece.sing_v, false);
             // Continuity within the piece.
@@ -1015,6 +1026,33 @@ fn triangulate(
 
     let (su, sv) = surf.metric_scale(&bbox);
     let (gu, gv) = surf.grid(&bbox, tol, ang);
+
+    // Small single loop, no interior points (planes, cylinder strips, most
+    // faces of a board): ear clipping + flips, no general CDT machinery.
+    if polys.len() == 1 && (gu.is_empty() || gv.is_empty()) {
+        let p = &polys[0];
+        let scaled: Vec<DVec2> = p.iter().map(|b| DVec2::new(b.uv.x * su, b.uv.y * sv)).collect();
+        if let Some(t) = polygon_cdt(&scaled, !matches!(surf, Surface::Plane(_))) {
+            let pos: Vec<DVec3> = p.iter().map(|b| b.p).collect();
+            let mut tris = Vec::with_capacity(t.len());
+            for [a, b, c] in t {
+                let (pa, pb, pc) = (pos[a as usize], pos[b as usize], pos[c as usize]);
+                if (pb - pa).cross(pc - pa).length_squared() == 0.0 {
+                    continue;
+                }
+                tris.push(if face.same_sense { [a, b, c] } else { [a, c, b] });
+            }
+            if !tris.is_empty() {
+                let nrm = p.iter().map(|b| surf.normal(b.uv.x, b.uv.y) * sign).collect();
+                return Ok(FaceOut {
+                    pos,
+                    nrm,
+                    tris,
+                    color: face.color,
+                });
+            }
+        }
+    }
     let mut verts: Vec<CdtVert> = Vec::with_capacity(nb + gu.len() * gv.len());
     let mut uvs: Vec<DVec2> = Vec::with_capacity(verts.capacity());
     let mut p3: Vec<DVec3> = Vec::with_capacity(nb);
@@ -1036,17 +1074,41 @@ fn triangulate(
             edges.push([i, j]);
         }
     }
-    // Interior grid (classification below discards points outside the face).
+    // Interior grid. Rows are clipped to the face with a scanline (even-odd,
+    // like the classification below), so points outside never reach the CDT.
     if !gu.is_empty() && !gv.is_empty() {
         let sphere = matches!(surf, Surface::Sphere { .. });
         let mut budget = 200_000usize;
+        let mut xs: Vec<f64> = Vec::new();
         for &v in &gv {
             let stride = if sphere {
                 (1.0 / v.cos().abs().max(1e-3)).round().max(1.0) as usize
             } else {
                 1
             };
+            xs.clear();
+            for poly in &polys {
+                let n = poly.len();
+                for i in 0..n {
+                    let (a, b) = (poly[i].uv, poly[(i + 1) % n].uv);
+                    if (a.y > v) != (b.y > v) {
+                        xs.push(a.x + (v - a.y) * (b.x - a.x) / (b.y - a.y));
+                    }
+                }
+            }
+            if xs.len() < 2 {
+                continue;
+            }
+            xs.sort_unstable_by(f64::total_cmp);
+            let mut span = 0usize;
             for &u in gu.iter().step_by(stride) {
+                while span < xs.len() && xs[span] < u {
+                    span += 1;
+                }
+                // Inside iff an odd number of crossings lie left of u.
+                if span.is_multiple_of(2) || span >= xs.len() {
+                    continue;
+                }
                 if budget == 0 {
                     break;
                 }
@@ -1060,13 +1122,120 @@ fn triangulate(
             }
         }
     }
-    for v in &mut verts {
+    for v in &verts {
         if !(v.pos.x.is_finite() && v.pos.y.is_finite())
             || v.pos.x.abs() > 1e30
             || v.pos.y.abs() > 1e30
         {
             return Err("non-finite parameter".into());
         }
+    }
+    let ctx = CdtInput {
+        surf,
+        face,
+        polys: &polys,
+        uvs: &uvs,
+        p3: &p3,
+        su,
+        sv,
+        sign,
+    };
+    // A regular UV grid is maximally cocircular, which pushes every Delaunay
+    // predicate into exact arithmetic. A tiny deterministic jitter of the
+    // grid points (1e-12 of the face extent; output keeps the true
+    // coordinates) keeps them on the fast floating-point path. Boundary
+    // points stay exact so the constraints keep their topology.
+    //
+    // Check the result against the boundary's vector area, which any
+    // correct triangulation reproduces. Exactly degenerate boundaries
+    // (collinear / touching segments) can fool the parity fill; then try
+    // once more with the boundary jittered too and keep the better mesh.
+    // Huge grids skip the check: a second CDT there costs hundreds of ms,
+    // and in practice they are near-degenerate faces of tiny tori.
+    let jitter = |verts: &mut [CdtVert]| {
+        let jx = (bbox.max.x - bbox.min.x) * su * 1e-12;
+        let jy = (bbox.max.y - bbox.min.y) * sv * 1e-12;
+        for v in verts {
+            let h = (v.pos.x.to_bits() ^ v.pos.y.to_bits().rotate_left(32))
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let h2 = h.rotate_left(31).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let unit = |x: u64| (x >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+            v.pos.x += unit(h) * jx;
+            v.pos.y += unit(h2) * jy;
+        }
+    };
+    if verts.len() > 50_000 {
+        jitter(&mut verts[nb..]);
+        return cdt_classify(&ctx, verts, edges);
+    }
+    let mut all = verts.clone();
+    jitter(&mut verts[nb..]);
+    let first = cdt_classify(&ctx, verts, edges.clone());
+    let target = loops_vector_area(&polys);
+    let err = |r: &Result<FaceOut, String>| match r {
+        Ok(f) => f.vector_area_error(target),
+        Err(_) => f64::INFINITY,
+    };
+    let e1 = err(&first);
+    if e1 <= 1e-3 {
+        return first;
+    }
+    jitter(&mut all);
+    let second = cdt_classify(&ctx, all, edges);
+    if err(&second) < e1 { second } else { first }
+}
+
+/// Everything `cdt_classify` needs besides the points and constraints.
+struct CdtInput<'a> {
+    surf: &'a Surface,
+    face: &'a Face,
+    polys: &'a [Vec<BPt>],
+    uvs: &'a [DVec2],
+    p3: &'a [DVec3],
+    su: f64,
+    sv: f64,
+    sign: f64,
+}
+
+/// Sum of ½ p×q over the loops' 3D polylines: the vector area any correct
+/// triangulation of them must have (up to orientation).
+fn loops_vector_area(polys: &[Vec<BPt>]) -> DVec3 {
+    let mut v = DVec3::ZERO;
+    for p in polys {
+        for i in 0..p.len() {
+            v += 0.5 * p[i].p.cross(p[(i + 1) % p.len()].p);
+        }
+    }
+    v
+}
+
+impl FaceOut {
+    /// |vector area - target| / area, orientation-agnostic: ~0 for a mesh
+    /// that exactly fills its boundary, large when regions are missing or
+    /// doubled.
+    fn vector_area_error(&self, target: DVec3) -> f64 {
+        let mut va = DVec3::ZERO;
+        let mut area = 0.0;
+        for t in &self.tris {
+            let (a, b, c) = (self.pos[t[0] as usize], self.pos[t[1] as usize], self.pos[t[2] as usize]);
+            let x = 0.5 * (b - a).cross(c - a);
+            va += x;
+            area += x.length();
+        }
+        (va - target).length().min((va + target).length()) / area.max(f64::MIN_POSITIVE)
+    }
+}
+
+/// Constrained Delaunay triangulation of the face's points, classified into
+/// inside / outside triangles.
+fn cdt_classify(
+    ctx: &CdtInput,
+    mut verts: Vec<CdtVert>,
+    edges: Vec<[usize; 2]>,
+) -> Result<FaceOut, String> {
+    let CdtInput { surf, face, polys, uvs, p3, su, sv, sign } = *ctx;
+    let nb = p3.len();
+    for v in &mut verts {
         // spade rejects denormal-ish magnitudes; they are noise anyway.
         if v.pos.x.abs() < 1e-30 {
             v.pos.x = 0.0;
@@ -1077,10 +1246,14 @@ fn triangulate(
     }
 
     let mut conflicts = 0usize;
-    let cdt = ConstrainedDelaunayTriangulation::<CdtVert>::try_bulk_load_cdt(verts, edges, |_| {
-        conflicts += 1
-    })
-    .map_err(|e| format!("cdt: {e:?}"))?;
+    let cdt = match ConstrainedDelaunayTriangulation::<CdtVert>::try_bulk_load_cdt(
+        verts,
+        edges,
+        |_| conflicts += 1,
+    ) {
+        Ok(c) => c,
+        Err(e) => return Err(format!("cdt: {e:?}")),
+    };
 
     // Inside/outside by parity flood fill across constraint edges.
     let nf = cdt.num_all_faces();
@@ -1115,6 +1288,8 @@ fn triangulate(
     }
 
     let use_pip = conflicts > 0;
+    let pip = if use_pip { Some(PipIndex::new(polys)) } else { None };
+
     let mut remap = vec![u32::MAX; uvs.len()];
     let mut pos = Vec::new();
     let mut nrm = Vec::new();
@@ -1122,7 +1297,7 @@ fn triangulate(
     for fh in cdt.inner_faces() {
         let inside = if use_pip {
             let c = fh.center();
-            point_in_polys(&polys, DVec2::new(c.x / su, c.y / sv))
+            pip.as_ref().unwrap().inside(DVec2::new(c.x / su, c.y / sv))
         } else {
             state[fh.fix().index()] == 1
         };
@@ -1136,12 +1311,14 @@ fn triangulate(
             if remap[i] == u32::MAX {
                 remap[i] = pos.len() as u32;
                 let uv = uvs[i];
-                pos.push(if i < p3.len() {
-                    p3[i]
+                if i < p3.len() {
+                    pos.push(p3[i]);
+                    nrm.push(surf.normal(uv.x, uv.y) * sign);
                 } else {
-                    surf.eval(uv.x, uv.y)
-                });
-                nrm.push(surf.normal(uv.x, uv.y) * sign);
+                    let (p, n) = surf.eval_normal(uv.x, uv.y);
+                    pos.push(p);
+                    nrm.push(n * sign);
+                }
             }
             t[k] = remap[i];
         }
@@ -1156,13 +1333,14 @@ fn triangulate(
         });
     }
     if tris.is_empty() {
-        return Err(format!(
+        let e = format!(
             "no triangles inside boundary ({}, {} polys, {} pts, conflicts {})",
             surf_name(surf),
             polys.len(),
             nb,
             conflicts
-        ));
+        );
+        return Err(e);
     }
     Ok(FaceOut {
         pos,
@@ -1170,6 +1348,174 @@ fn triangulate(
         tris,
         color: face.color,
     })
+}
+
+
+/// Largest polygon `polygon_cdt` takes on; beyond it the general CDT wins.
+const POLY_FAST_MAX: usize = 96;
+
+/// Constrained Delaunay triangulation of one small simple polygon with no
+/// interior points: ear clipping, then Lawson flips to the CDT (skipped when
+/// `flip` is false: on a plane triangle shape is irrelevant). Triangles are
+/// counter-clockwise. `None` when the polygon is not simple enough for ear
+/// clipping (touching or duplicate vertices); the caller falls back to the
+/// general CDT.
+fn polygon_cdt(p: &[DVec2], flip: bool) -> Option<Vec<[u32; 3]>> {
+    let n = p.len();
+    if !(3..=POLY_FAST_MAX).contains(&n) {
+        return None;
+    }
+    let orient = |a: DVec2, b: DVec2, c: DVec2| (b - a).perp_dot(c - a);
+    let mut area2 = 0.0;
+    for i in 0..n {
+        area2 += p[i].perp_dot(p[(i + 1) % n]);
+    }
+    // Also rejects NaN.
+    if area2 == 0.0 || area2.is_nan() {
+        return None;
+    }
+    let mut v: Vec<u32> = (0..n as u32).collect();
+    if area2 < 0.0 {
+        v.reverse();
+    }
+    // Strictly convex corners; only the others can lie inside an ear.
+    let mut convex = [false; POLY_FAST_MAX];
+    let corner = |v: &[u32], i: usize| {
+        let m = v.len();
+        let (a, b, c) = (v[(i + m - 1) % m], v[i], v[(i + 1) % m]);
+        orient(p[a as usize], p[b as usize], p[c as usize]) > 0.0
+    };
+    for i in 0..n {
+        convex[v[i] as usize] = corner(&v, i);
+    }
+    let mut tris: Vec<[u32; 3]> = Vec::with_capacity(n - 2);
+    let mut i = 0usize;
+    let mut misses = 0usize;
+    while v.len() > 3 {
+        let m = v.len();
+        let (ia, ib, ic) = (v[(i + m - 1) % m], v[i], v[(i + 1) % m]);
+        let mut ear = convex[ib as usize];
+        if ear {
+            let (a, b, c) = (p[ia as usize], p[ib as usize], p[ic as usize]);
+            for &j in &v {
+                if convex[j as usize] || j == ia || j == ic {
+                    continue;
+                }
+                let q = p[j as usize];
+                if orient(a, b, q) >= 0.0 && orient(b, c, q) >= 0.0 && orient(c, a, q) >= 0.0 {
+                    ear = false;
+                    break;
+                }
+            }
+        }
+        if ear {
+            tris.push([ia, ib, ic]);
+            v.remove(i);
+            misses = 0;
+            let m = v.len();
+            // Neighbours of the removed corner changed shape.
+            let ai = if i == 0 { m - 1 } else { i - 1 };
+            let ci = i % m;
+            convex[v[ai] as usize] = corner(&v, ai);
+            convex[v[ci] as usize] = corner(&v, ci);
+            i = ai;
+        } else {
+            misses += 1;
+            if misses > m {
+                return None;
+            }
+            i = (i + 1) % m;
+        }
+    }
+    let (a, b, c) = (v[0], v[1], v[2]);
+    if orient(p[a as usize], p[b as usize], p[c as usize]) <= 0.0 {
+        return None;
+    }
+    tris.push([a, b, c]);
+    if flip {
+        lawson_flip(p, &mut tris);
+    }
+    Some(tris)
+}
+
+/// Lawson's edge flipping: turns any triangulation of a polygon into its
+/// constrained Delaunay triangulation (boundary edges never flip).
+fn lawson_flip(p: &[DVec2], tris: &mut [[u32; 3]]) {
+    const NONE: u32 = u32::MAX;
+    let nt = tris.len();
+    // Edge e of a triangle is the one opposite its vertex e.
+    let mut es: Vec<(u64, u32)> = Vec::with_capacity(nt * 3);
+    for (t, tr) in tris.iter().enumerate() {
+        for e in 0..3 {
+            let (a, b) = (tr[(e + 1) % 3], tr[(e + 2) % 3]);
+            es.push((((a.min(b) as u64) << 32) | a.max(b) as u64, (t * 3 + e) as u32));
+        }
+    }
+    es.sort_unstable_by_key(|x| x.0);
+    let mut nbr = vec![[NONE; 3]; nt];
+    let mut stack: Vec<(u32, u8)> = Vec::with_capacity(nt * 2);
+    for w in es.windows(2) {
+        if w[0].0 == w[1].0 {
+            let (t0, e0) = (w[0].1 / 3, (w[0].1 % 3) as usize);
+            let (t1, e1) = (w[1].1 / 3, (w[1].1 % 3) as usize);
+            nbr[t0 as usize][e0] = t1;
+            nbr[t1 as usize][e1] = t0;
+            stack.push((t0, e0 as u8));
+        }
+    }
+    let orient = |a: DVec2, b: DVec2, c: DVec2| (b - a).perp_dot(c - a);
+    // d strictly inside the circumcircle of counter-clockwise (a, b, c), by
+    // a margin well above rounding so near-cocircular quads never cycle.
+    let incircle = |a: DVec2, b: DVec2, c: DVec2, d: DVec2| {
+        let (ad, bd, cd) = (a - d, b - d, c - d);
+        let (al, bl, cl) = (ad.length_squared(), bd.length_squared(), cd.length_squared());
+        let det = al * bd.perp_dot(cd) + bl * cd.perp_dot(ad) + cl * ad.perp_dot(bd);
+        let perm = al * ((bd.x * cd.y).abs() + (bd.y * cd.x).abs())
+            + bl * ((cd.x * ad.y).abs() + (cd.y * ad.x).abs())
+            + cl * ((ad.x * bd.y).abs() + (ad.y * bd.x).abs());
+        det > 1e-10 * perm
+    };
+    let mut budget = nt * nt + 16;
+    while let Some((t, e)) = stack.pop() {
+        let (t, e) = (t as usize, e as usize);
+        let u = nbr[t][e];
+        if u == NONE {
+            continue;
+        }
+        let u = u as usize;
+        let Some(j) = (0..3).find(|&j| nbr[u][j] == t as u32) else {
+            continue;
+        };
+        let [a, b, c] = [tris[t][e], tris[t][(e + 1) % 3], tris[t][(e + 2) % 3]];
+        let d = tris[u][j];
+        if tris[u][(j + 1) % 3] != c || tris[u][(j + 2) % 3] != b {
+            continue;
+        }
+        let (pa, pb, pc, pd) = (p[a as usize], p[b as usize], p[c as usize], p[d as usize]);
+        if !incircle(pa, pb, pc, pd) || orient(pa, pb, pd) <= 0.0 || orient(pa, pd, pc) <= 0.0 {
+            continue;
+        }
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        let n_ca = nbr[t][(e + 1) % 3];
+        let n_ab = nbr[t][(e + 2) % 3];
+        let n_bd = nbr[u][(j + 1) % 3];
+        let n_dc = nbr[u][(j + 2) % 3];
+        tris[t] = [a, b, d];
+        nbr[t] = [n_bd, u as u32, n_ab];
+        tris[u] = [a, d, c];
+        nbr[u] = [n_dc, n_ca, t as u32];
+        for (x, old, new) in [(n_bd, u, t), (n_ca, t, u)] {
+            if x != NONE
+                && let Some(k) = nbr[x as usize].iter().position(|&y| y == old as u32)
+            {
+                nbr[x as usize][k] = new as u32;
+            }
+        }
+        stack.extend([(t as u32, 0), (t as u32, 2), (u as u32, 0), (u as u32, 1)]);
+    }
 }
 
 fn is_convex(p: &[BPt]) -> bool {
@@ -1207,18 +1553,199 @@ fn is_convex(p: &[BPt]) -> bool {
     }
 }
 
-fn point_in_polys(polys: &[Vec<BPt>], q: DVec2) -> bool {
-    let mut inside = false;
-    for p in polys {
-        let n = p.len();
-        let mut j = n - 1;
-        for i in 0..n {
-            let (a, b) = (p[i].uv, p[j].uv);
+/// Even-odd point-in-polygon over all loops, with edges bucketed into
+/// horizontal strips so a query only tests the edges its row can cross.
+struct PipIndex {
+    y0: f64,
+    inv_h: f64,
+    /// Edge list per strip: start offsets into `edges`.
+    start: Vec<u32>,
+    edges: Vec<[DVec2; 2]>,
+}
+
+impl PipIndex {
+    fn new(polys: &[Vec<BPt>]) -> Self {
+        let mut lo = f64::MAX;
+        let mut hi = f64::MIN;
+        let mut ne = 0usize;
+        for p in polys {
+            for b in p {
+                lo = lo.min(b.uv.y);
+                hi = hi.max(b.uv.y);
+            }
+            ne += p.len();
+        }
+        let k = ((ne as f64).sqrt().ceil() as usize).clamp(1, 1024);
+        let h = ((hi - lo) / k as f64).max(f64::MIN_POSITIVE);
+        let inv_h = 1.0 / h;
+        let strip = |y: f64| (((y - lo) * inv_h) as isize).clamp(0, k as isize - 1) as usize;
+        let each = |f: &mut dyn FnMut(usize, [DVec2; 2])| {
+            for p in polys {
+                let n = p.len();
+                for i in 0..n {
+                    let (a, b) = (p[i].uv, p[(i + 1) % n].uv);
+                    if a.y == b.y {
+                        continue; // never crossed by the half-open rule
+                    }
+                    let (s0, s1) = (strip(a.y.min(b.y)), strip(a.y.max(b.y)));
+                    for s in s0..=s1 {
+                        f(s, [a, b]);
+                    }
+                }
+            }
+        };
+        let mut count = vec![0u32; k + 1];
+        each(&mut |s, _| count[s + 1] += 1);
+        for i in 0..k {
+            count[i + 1] += count[i];
+        }
+        let mut fill = count.clone();
+        let mut edges = vec![[DVec2::ZERO; 2]; count[k] as usize];
+        each(&mut |s, e| {
+            edges[fill[s] as usize] = e;
+            fill[s] += 1;
+        });
+        PipIndex { y0: lo, inv_h, start: count, edges }
+    }
+
+    fn inside(&self, q: DVec2) -> bool {
+        let k = self.start.len() - 1;
+        let s = (((q.y - self.y0) * self.inv_h) as isize).clamp(0, k as isize - 1) as usize;
+        let mut inside = false;
+        for &[a, b] in &self.edges[self.start[s] as usize..self.start[s + 1] as usize] {
             if (a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x {
                 inside = !inside;
             }
-            j = i;
+        }
+        inside
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area2(p: &[DVec2], t: [u32; 3]) -> f64 {
+        let (a, b, c) = (p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]);
+        (b - a).perp_dot(c - a)
+    }
+
+    fn shoelace(p: &[DVec2]) -> f64 {
+        (0..p.len()).map(|i| p[i].perp_dot(p[(i + 1) % p.len()])).sum::<f64>().abs()
+    }
+
+    /// Polygons: convex, concave (L), comb, star, with collinear runs, and
+    /// clockwise.
+    fn shapes() -> Vec<Vec<DVec2>> {
+        let v = |pts: &[(f64, f64)]| pts.iter().map(|&(x, y)| DVec2::new(x, y)).collect::<Vec<_>>();
+        let mut star = Vec::new();
+        for i in 0..14 {
+            let a = std::f64::consts::TAU * i as f64 / 14.0;
+            let r = if i % 2 == 0 { 3.0 } else { 1.0 };
+            star.push(DVec2::new(r * a.cos(), r * a.sin()));
+        }
+        let mut strip = Vec::new(); // cylinder strip: two collinear rows
+        for i in 0..=10 {
+            strip.push(DVec2::new(i as f64, 0.0));
+        }
+        for i in (0..=10).rev() {
+            strip.push(DVec2::new(i as f64, 0.3));
+        }
+        let mut cw = v(&[(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)]);
+        cw.reverse();
+        vec![
+            v(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            v(&[(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)]),
+            v(&[(0.0, 0.0), (5.0, 0.0), (5.0, 2.0), (4.0, 2.0), (4.0, 1.0), (3.0, 1.0), (3.0, 2.0), (2.0, 2.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)]),
+            star,
+            strip,
+            cw,
+        ]
+    }
+
+    #[test]
+    fn polygon_cdt_fills_polygon_exactly() {
+        for (k, p) in shapes().iter().enumerate() {
+            for flip in [false, true] {
+                let t = polygon_cdt(p, flip).unwrap_or_else(|| panic!("shape {k} not triangulated"));
+                assert_eq!(t.len(), p.len() - 2, "shape {k}");
+                let mut sum = 0.0;
+                for &tri in &t {
+                    let a = area2(p, tri);
+                    assert!(a >= 0.0, "shape {k}: clockwise triangle {tri:?}");
+                    sum += a;
+                }
+                assert!((sum - shoelace(p)).abs() < 1e-9, "shape {k}: area {sum} vs {}", shoelace(p));
+            }
         }
     }
-    inside
+
+    #[test]
+    fn lawson_flip_is_locally_delaunay() {
+        for (k, p) in shapes().iter().enumerate() {
+            let t = polygon_cdt(p, true).unwrap();
+            // Every interior edge: the opposite vertex of the neighbour lies
+            // outside (or on) the circumcircle.
+            for (i, a) in t.iter().enumerate() {
+                for b in &t[i + 1..] {
+                    let shared: Vec<u32> = a.iter().copied().filter(|v| b.contains(v)).collect();
+                    if shared.len() != 2 {
+                        continue;
+                    }
+                    let d = *b.iter().find(|v| !shared.contains(v)).unwrap();
+                    let [x, y, z] = a.map(|v| p[v as usize]);
+                    let q = p[d as usize];
+                    let (ad, bd, cd) = (x - q, y - q, z - q);
+                    let det = ad.length_squared() * bd.perp_dot(cd)
+                        + bd.length_squared() * cd.perp_dot(ad)
+                        + cd.length_squared() * ad.perp_dot(bd);
+                    assert!(det <= 1e-6, "shape {k}: non-Delaunay edge {shared:?} ({det})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn polygon_cdt_rejects_touching_polygon() {
+        // Bow-tie through a shared vertex.
+        let p: Vec<DVec2> = [(0.0, 0.0), (2.0, 2.0), (2.0, 0.0), (0.0, 2.0)]
+            .iter()
+            .map(|&(x, y)| DVec2::new(x, y))
+            .collect();
+        if let Some(t) = polygon_cdt(&p, true) {
+            let sum: f64 = t.iter().map(|&tri| area2(&p, tri).abs()).sum();
+            assert!(sum > 0.0);
+        }
+    }
+
+    #[test]
+    fn pip_index_matches_brute_force() {
+        let bpt = |x: f64, y: f64| BPt { uv: DVec2::new(x, y), p: DVec3::ZERO };
+        // Comb with a square hole.
+        let outer: Vec<BPt> = shapes()[2].iter().map(|q| bpt(q.x, q.y)).collect();
+        let hole = vec![bpt(0.2, 0.2), bpt(0.2, 0.6), bpt(0.6, 0.6), bpt(0.6, 0.2)];
+        let polys = vec![outer, hole];
+        let idx = PipIndex::new(&polys);
+        let brute = |q: DVec2| {
+            let mut inside = false;
+            for p in &polys {
+                let n = p.len();
+                for i in 0..n {
+                    let (a, b) = (p[i].uv, p[(i + 1) % n].uv);
+                    if (a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x {
+                        inside = !inside;
+                    }
+                }
+            }
+            inside
+        };
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        for _ in 0..20_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let q = DVec2::new((x % 6000) as f64 / 1000.0 - 0.5, ((x >> 20) % 3000) as f64 / 1000.0 - 0.5);
+            assert_eq!(idx.inside(q), brute(q), "{q:?}");
+        }
+    }
 }

@@ -10,3 +10,6 @@ stepper-kernel.workspace = true
 rayon.workspace = true
 memchr = "2"
 rustc-hash = "2"
+
+[dev-dependencies]
+memmap2.workspace = true

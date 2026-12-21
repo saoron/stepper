@@ -13,6 +13,17 @@ pub struct Record {
     pub end: u32,
 }
 
+/// Characters of an entity / type keyword.
+static IDENT: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut c = 0;
+    while c < 256 {
+        t[c] = (c as u8).is_ascii_alphanumeric() || c == b'_' as usize;
+        c += 1;
+    }
+    t
+};
+
 #[inline]
 fn is_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\n' | b'\r' | b'\t' | b'\x0c')
@@ -204,15 +215,17 @@ impl<'a> P<'a> {
     }
 
     /// Read an upper-case keyword (entity or type name).
+    #[inline]
     pub fn keyword(&mut self) -> &'a [u8] {
         self.ws();
+        let b = self.b;
         let s = self.i;
-        while self.i < self.b.len()
-            && (self.b[self.i].is_ascii_alphanumeric() || self.b[self.i] == b'_')
-        {
-            self.i += 1;
+        let mut i = s;
+        while i < b.len() && IDENT[b[i] as usize] {
+            i += 1;
         }
-        &self.b[s..self.i]
+        self.i = i;
+        &b[s..i]
     }
 
     #[inline]
@@ -356,16 +369,14 @@ impl<'a> P<'a> {
             self.sep();
             return None;
         }
+        let b = self.b;
         let s = self.i;
-        while self.i < self.b.len()
-            && matches!(
-                self.b[self.i],
-                b'0'..=b'9' | b'.' | b'-' | b'+' | b'E' | b'e'
-            )
-        {
-            self.i += 1;
+        let mut i = s;
+        while i < b.len() && matches!(b[i], b'0'..=b'9' | b'.' | b'-' | b'+' | b'E' | b'e') {
+            i += 1;
         }
-        let t = &self.b[s..self.i];
+        self.i = i;
+        let t = &b[s..i];
         let v = if t.is_empty() { None } else { parse_f64(t) };
         if v.is_none() && t.is_empty() {
             self.skip();
@@ -437,8 +448,117 @@ impl<'a> P<'a> {
     }
 }
 
+/// Exact powers of ten representable in an f64.
+const POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+/// Clinger's fast path: with at most 15 significant digits and a decimal
+/// exponent within ±22, mantissa and power of ten are both exact in an f64,
+/// so one multiply or divide gives the correctly rounded value. Covers
+/// nearly every number CAD exporters write; anything else returns `None`.
+#[inline]
+fn fast_f64(t: &[u8]) -> Option<f64> {
+    let n = t.len();
+    let mut i = 0;
+    let neg = match t.first() {
+        Some(b'-') => {
+            i = 1;
+            true
+        }
+        Some(b'+') => {
+            i = 1;
+            false
+        }
+        _ => false,
+    };
+    let mut mant: u64 = 0;
+    let mut digits = 0u32;
+    let mut exp: i32 = 0;
+    let mut any = false;
+    while i < n && t[i].is_ascii_digit() {
+        let d = (t[i] - b'0') as u64;
+        if mant != 0 || d != 0 {
+            mant = mant * 10 + d;
+            digits += 1;
+            if digits > 15 {
+                return None;
+            }
+        }
+        any = true;
+        i += 1;
+    }
+    if i < n && t[i] == b'.' {
+        i += 1;
+        while i < n && t[i].is_ascii_digit() {
+            let d = (t[i] - b'0') as u64;
+            if mant != 0 || d != 0 {
+                mant = mant * 10 + d;
+                digits += 1;
+                if digits > 15 {
+                    return None;
+                }
+            }
+            exp -= 1;
+            any = true;
+            i += 1;
+        }
+    }
+    if !any {
+        return None;
+    }
+    if i < n && (t[i] == b'E' || t[i] == b'e') {
+        i += 1;
+        let eneg = match t.get(i) {
+            Some(b'-') => {
+                i += 1;
+                true
+            }
+            Some(b'+') => {
+                i += 1;
+                false
+            }
+            _ => false,
+        };
+        let s = i;
+        let mut e: i32 = 0;
+        while i < n && t[i].is_ascii_digit() {
+            e = e * 10 + (t[i] - b'0') as i32;
+            if e > 1000 {
+                return None;
+            }
+            i += 1;
+        }
+        if i == s {
+            return None;
+        }
+        exp += if eneg { -e } else { e };
+    }
+    if i != n {
+        return None;
+    }
+    let m = mant as f64;
+    let v = if mant == 0 {
+        0.0
+    } else if exp >= 0 {
+        m * *POW10.get(exp as usize)?
+    } else {
+        m / *POW10.get((-exp) as usize)?
+    };
+    Some(if neg { -v } else { v })
+}
+
 #[inline]
 fn parse_f64(t: &[u8]) -> Option<f64> {
+    if let Some(v) = fast_f64(t) {
+        return Some(v);
+    }
+    parse_f64_slow(t)
+}
+
+#[cold]
+fn parse_f64_slow(t: &[u8]) -> Option<f64> {
     // SAFETY: only ASCII digits/sign/dot/exponent were collected.
     let s = unsafe { std::str::from_utf8_unchecked(t) };
     s.parse::<f64>().ok().or_else(|| {
@@ -523,6 +643,32 @@ pub fn decode_string(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_float_matches_std() {
+        let cases = [
+            "0.", "-0.", "1.", "1.5", "-8.5E-02", "122.849603", "-1.224646799147E-16", "1.E5",
+            "1.E+05", ".5", "-.25", "3", "1234567890.12345", "0.000001234", "1.7976931348623157E308",
+            "4.9E-324", "123456789012345678", "0.1", "2.2250738585072014E-308", "9007199254740993",
+        ];
+        for c in cases {
+            let want: f64 = c.parse().unwrap();
+            let got = super::parse_f64(c.as_bytes()).unwrap();
+            assert_eq!(got.to_bits(), want.to_bits(), "{c}");
+        }
+        // Pseudo-random round trips through the fast path.
+        let mut x: u64 = 0x1234_5678_9abc_def1;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let m = (x >> 20) % 1_000_000_000_000;
+            let e = (x % 40) as i32 - 20;
+            let s = format!("{}{}E{}", if x & 1 == 1 { "-" } else { "" }, m as f64 / 1e6, e);
+            let want: f64 = s.parse().unwrap();
+            assert_eq!(super::parse_f64(s.as_bytes()).unwrap().to_bits(), want.to_bits(), "{s}");
+        }
+    }
 
     #[test]
     fn scans_records_with_strings() {

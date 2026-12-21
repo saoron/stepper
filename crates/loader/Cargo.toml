@@ -11,3 +11,6 @@ stepper-step.workspace = true
 stepper-xt.workspace = true
 rayon.workspace = true
 memmap2.workspace = true
+
+[dev-dependencies]
+glam.workspace = true

@@ -1,6 +1,8 @@
 //! `stepper-bench <files...>`: load each file headlessly and report timings
 //! and tessellation health. Use `-v` to print the first face errors and
 //! `--instances` to list every placed part with its world bounds.
+//! `--repeat N` loads each file N times and prints min / median per phase
+//! (useful for stable numbers and for attaching a sampling profiler).
 
 use std::path::PathBuf;
 use stepper_loader::stepper_kernel::TessOptions;
@@ -8,9 +10,13 @@ use stepper_loader::stepper_kernel::TessOptions;
 fn main() {
     let mut verbose = false;
     let mut dump = false;
+    let mut repeat = 0usize;
     let mut files: Vec<PathBuf> = Vec::new();
-    for a in std::env::args().skip(1) {
-        if a == "-v" {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--repeat" {
+            repeat = args.next().and_then(|n| n.parse().ok()).unwrap_or(10);
+        } else if a == "-v" {
             verbose = true;
         } else if a == "--instances" {
             dump = true;
@@ -23,6 +29,43 @@ fn main() {
         std::process::exit(2);
     }
     let opts = TessOptions::default();
+    if repeat > 0 {
+        for f in &files {
+            let mut rows: Vec<[f64; 5]> = Vec::new();
+            for _ in 0..repeat {
+                let t = std::time::Instant::now();
+                let scene = match stepper_loader::load_path(f, &opts) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        println!("{} ERROR {e}", f.display());
+                        break;
+                    }
+                };
+                let s = &scene.stats;
+                let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+                // Includes dropping the scene, as the app does (off-thread there).
+                drop(scene.meshes);
+                rows.push([ms(s.parse), ms(s.build), ms(s.tessellate), ms(s.total), t.elapsed().as_secs_f64() * 1000.0]);
+            }
+            if rows.is_empty() {
+                continue;
+            }
+            let stat = |i: usize| {
+                let mut v: Vec<f64> = rows.iter().map(|r| r[i]).collect();
+                v.sort_by(f64::total_cmp);
+                (v[0], v[v.len() / 2])
+            };
+            let names = ["parse", "build", "tess", "total", "wall"];
+            let parts: Vec<String> = (0..5)
+                .map(|i| {
+                    let (mn, md) = stat(i);
+                    format!("{} {:.1}/{:.1}", names[i], mn, md)
+                })
+                .collect();
+            println!("{} x{repeat} (min/median ms): {}", f.file_name().unwrap().to_string_lossy(), parts.join("  "));
+        }
+        return;
+    }
     for f in &files {
         match stepper_loader::load_path(f, &opts) {
             Ok(scene) => {

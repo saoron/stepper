@@ -250,14 +250,32 @@ pub fn parse_entity(body: &[u8]) -> Ent {
     parse_simple(name, &mut p).unwrap_or(Ent::Other)
 }
 
+/// Coordinate list `(x, y[, z])`, read without allocating (2D points get
+/// z = 0; extra values are ignored).
 fn xyz(p: &mut P) -> Option<[f64; 3]> {
-    let v = p.reals();
-    match v.len() {
-        0 => None,
-        1 => Some([v[0], 0.0, 0.0]),
-        2 => Some([v[0], v[1], 0.0]),
-        _ => Some([v[0], v[1], v[2]]),
+    if !p.open() {
+        p.skip();
+        return None;
     }
+    let mut v = [0.0f64; 3];
+    let mut k = 0;
+    while !p.at_close() {
+        let before = p.i;
+        if let Some(x) = p.real() {
+            if k < 3 {
+                v[k] = x;
+            }
+            k += 1;
+        }
+        if p.i == before {
+            p.skip();
+            if p.i == before {
+                break;
+            }
+        }
+    }
+    p.close();
+    (k > 0).then_some(v)
 }
 
 fn mults(p: &mut P) -> Vec<u32> {
@@ -785,7 +803,9 @@ fn si_prefix(p: &[u8]) -> f64 {
 fn parse_complex(body: &[u8]) -> Ent {
     let mut p = P::new(body);
     p.open();
-    let mut parts: Vec<(&[u8], usize)> = Vec::new();
+    // Partial records; real files use at most ~8, extras are ignored.
+    let mut buf: [(&[u8], usize); 16] = [(&[], 0); 16];
+    let mut np = 0;
     while !p.at_close() {
         let name = p.keyword();
         if name.is_empty() {
@@ -795,8 +815,12 @@ fn parse_complex(body: &[u8]) -> Ent {
         if p.peek() == b'(' {
             p.skip();
         }
-        parts.push((name, at));
+        if np < buf.len() {
+            buf[np] = (name, at);
+            np += 1;
+        }
     }
+    let parts = &buf[..np];
     let find = |n: &[u8]| parts.iter().find(|(k, _)| *k == n).map(|(_, at)| *at);
     let cursor = |at: usize| {
         let mut c = P::new(body);
@@ -924,7 +948,7 @@ fn parse_complex(body: &[u8]) -> Ent {
         }
     }
     // Complex instances of otherwise simple types, e.g. (SHAPE_REPRESENTATION(..) ...).
-    for (name, at) in &parts {
+    for (name, at) in parts {
         let mut c = cursor(*at);
         if let Some(e) = parse_simple(name, &mut c) {
             if !matches!(e, Ent::Other) {
