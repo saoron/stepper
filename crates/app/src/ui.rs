@@ -207,8 +207,26 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                     ui.label(weak("Drop a .step / .stp / .x_t file, or press ⌘O".into()));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if app.doc.is_some() {
+                    if let Some(doc) = &app.doc {
                         ui.label(weak(format!("{:.1} ms", app.frame_ms.min(999.0))));
+                        if let Some(n) = app.selected {
+                            // Full assembly path of the selection, root first.
+                            let mut path = Vec::new();
+                            let mut cur = Some(n);
+                            while let Some(x) = cur {
+                                let node = &doc.scene.nodes[x as usize];
+                                if !node.name.is_empty() {
+                                    path.push(node.name.as_str());
+                                }
+                                cur = node.parent;
+                            }
+                            path.reverse();
+                            ui.label(
+                                RichText::new(path.join("  ›  "))
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(25, 90, 200)),
+                            );
+                        }
                     }
                 });
             });
@@ -345,12 +363,49 @@ fn tree_panel(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
         });
 }
 
+/// Orientation triad in the lower-left corner of the 3D view.
+fn triad(painter: &egui::Painter, app: &AppState) {
+    let Some(area) = app.ui.central else { return };
+    let c = area.left_bottom() + egui::vec2(52.0, -52.0);
+    let (r, u, f) = (app.cam.right(), app.cam.up(), app.cam.forward());
+    let axes = [
+        (glam::Vec3::X, "X", Color32::from_rgb(222, 64, 64)),
+        (glam::Vec3::Y, "Y", Color32::from_rgb(52, 168, 83)),
+        (glam::Vec3::Z, "Z", Color32::from_rgb(48, 110, 235)),
+    ];
+    // Far axes first so nearer ones are drawn on top.
+    let mut order: Vec<_> = axes.iter().collect();
+    order.sort_by(|a, b| b.0.dot(f).total_cmp(&a.0.dot(f)));
+    painter.circle_filled(c, 40.0, Color32::from_rgba_unmultiplied(255, 255, 255, 40));
+    for (e, name, col) in order {
+        let d = egui::vec2(e.dot(r), -e.dot(u)) * 32.0;
+        let tip = c + d;
+        let faded = if e.dot(f) > 0.3 {
+            col.gamma_multiply(0.55)
+        } else {
+            *col
+        };
+        painter.line_segment([c, tip], Stroke::new(2.5, faded));
+        painter.circle_filled(tip, 8.0, faded);
+        painter.text(
+            tip,
+            egui::Align2::CENTER_CENTER,
+            *name,
+            egui::FontId::proportional(10.5),
+            Color32::WHITE,
+        );
+    }
+}
+
 fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
     let rect = ui.max_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("stepper-overlay"),
     ));
+    if app.doc.is_some() {
+        triad(&painter, app);
+    }
     if app.hover_file {
         painter.rect(
             rect.shrink(16.0),
