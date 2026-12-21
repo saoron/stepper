@@ -231,9 +231,21 @@ impl Camera {
         self.dist = (eye - self.target).length().max(1e-6);
     }
 
-    /// Pan so the point under the cursor follows it.
-    pub fn pan(&mut self, delta_px: Vec2, viewport_h: f32) {
-        let units_per_px = 2.0 * self.half_height() / viewport_h.max(1.0);
+    /// Pan so that `grab` (the point under the cursor when the drag began)
+    /// follows the cursor exactly, whatever its depth.
+    pub fn pan(&mut self, delta_px: Vec2, viewport_h: f32, grab: Vec3) {
+        let half_h = if self.ortho {
+            self.half_height()
+        } else {
+            let depth = (grab - self.eye()).dot(self.forward());
+            let depth = if depth > self.dist * 1e-3 {
+                depth
+            } else {
+                self.dist
+            };
+            depth * (self.fov_y * 0.5).tan()
+        };
+        let units_per_px = 2.0 * half_h / viewport_h.max(1.0);
         let d = (-self.right() * delta_px.x + self.up() * delta_px.y) * units_per_px;
         self.target += d;
     }

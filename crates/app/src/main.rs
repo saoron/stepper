@@ -468,7 +468,9 @@ impl AppState {
                     }
                     let vh = self.gpu.config.height as f32;
                     if d.pan {
-                        self.cam.pan(delta, vh);
+                        // Panning is perpendicular to the view, so the grabbed
+                        // point's depth (and thus the pan scale) stays constant.
+                        self.cam.pan(delta, vh, d.pivot);
                     } else {
                         let pivot = d.pivot;
                         self.cam.orbit(delta, vh, pivot);
@@ -481,13 +483,11 @@ impl AppState {
                     let pan = button != MouseButton::Left
                         || self.modifiers.shift_key()
                         || self.modifiers.super_key();
-                    let pivot = if pan {
-                        self.cam.target
-                    } else {
-                        self.pick(self.mouse)
-                            .map(|h| h.1)
-                            .unwrap_or(self.cam.target)
-                    };
+                    // Orbit pivot / pan grab point: whatever is under the cursor.
+                    let pivot = self
+                        .pick(self.mouse)
+                        .map(|h| h.1)
+                        .unwrap_or(self.cam.target);
                     self.drag = Some(Drag {
                         button,
                         start: self.mouse,
@@ -519,10 +519,11 @@ impl AppState {
                         if self.modifiers.super_key() || self.modifiers.control_key() {
                             self.zoom((1.0 - d.y * 0.004).clamp(0.5, 2.0));
                         } else if self.modifiers.shift_key() {
-                            self.cam.pan(-d, vh);
+                            let grab = self.cam.target;
+                            self.cam.pan(d, vh, grab);
                         } else {
                             let pivot = self.cam.target;
-                            self.cam.orbit(-d, vh, pivot);
+                            self.cam.orbit(d, vh, pivot);
                         }
                         self.window.request_redraw();
                     }
@@ -671,6 +672,18 @@ impl AppState {
                     self.bench_cpu.as_secs_f64() * 1000.0 / n as f64,
                     m.map(|m| m.triangles).unwrap_or(0),
                     m.map(|m| m.draw_calls()).unwrap_or(0)
+                );
+                let mut cam = self.cam.clone();
+                let _ = self
+                    .renderer
+                    .bench_offscreen(&self.gpu, &mut cam, &self.style, 10);
+                let gpu_t = self
+                    .renderer
+                    .bench_offscreen(&self.gpu, &mut cam, &self.style, n);
+                eprintln!(
+                    "bench: offscreen (no vsync) {:.1} fps | {:.2} ms/frame GPU-bound",
+                    n as f64 / gpu_t.as_secs_f64(),
+                    gpu_t.as_secs_f64() * 1000.0 / n as f64
                 );
                 event_loop.exit();
                 return;

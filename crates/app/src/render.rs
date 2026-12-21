@@ -870,31 +870,7 @@ impl Renderer {
             .egui
             .update_buffers(&gpu.device, &gpu.queue, &mut enc, egui_prims, &screen);
         {
-            let mut pass = enc
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("main"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &gpu.msaa,
-                        depth_slice: None,
-                        resolve_target: Some(&view),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Discard,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &gpu.depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(0.0),
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
+            let mut pass = main_pass(&mut enc, gpu, &view).forget_lifetime();
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_pipeline(&self.bg);
             pass.draw(0..3, 0..1);
@@ -963,6 +939,56 @@ impl Renderer {
             self.egui.free_texture(id);
         }
         true
+    }
+
+    /// GPU throughput test: render `n` frames offscreen (same size and MSAA,
+    /// no swapchain, so no vsync) while orbiting. Returns the time until the
+    /// GPU has finished all of them.
+    pub fn bench_offscreen(
+        &mut self,
+        gpu: &Gpu,
+        cam: &mut Camera,
+        style: &Style,
+        n: u32,
+    ) -> std::time::Duration {
+        let size = wgpu::Extent3d {
+            width: gpu.config.width,
+            height: gpu.config.height,
+            depth_or_array_layers: 1,
+        };
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bench"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let pivot = cam.target;
+            cam.orbit(Vec2::new(6.0, 1.5), gpu.config.height as f32, pivot);
+            let g = self.globals_for(cam, cam.view_proj(), style);
+            gpu.queue
+                .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = main_pass(&mut enc, gpu, &view);
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.bg);
+                pass.draw(0..3, 0..1);
+                self.draw_model(&mut pass, style);
+            }
+            gpu.queue.submit([enc.finish()]);
+        }
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(60)),
+        });
+        t.elapsed()
     }
 
     /// Object id and world position under a physical pixel, if any.
@@ -1076,6 +1102,36 @@ impl Renderer {
         }
         Some((id, cam.unproject(ndc, depth)))
     }
+}
+
+fn main_pass<'e>(
+    enc: &'e mut wgpu::CommandEncoder,
+    gpu: &Gpu,
+    resolve: &wgpu::TextureView,
+) -> wgpu::RenderPass<'e> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("main"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &gpu.msaa,
+            depth_slice: None,
+            resolve_target: Some(resolve),
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Discard,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &gpu.depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 fn save_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> std::io::Result<()> {

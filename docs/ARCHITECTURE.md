@@ -78,7 +78,16 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
 | Large structure (14 parts, 44k faces) | 109 MB | 133 ms | 240 ms | — | 1.05M | 10 |
 
 - Launch to first frame with the model, opening the 22 MB board from Finder: about 250 ms. About 140 ms of that is AppKit launch and about 30 ms is window creation.
-- Orbiting holds the display rate (120 Hz ProMotion) with a 1M-triangle model.
+- Orbiting holds the display rate (120 Hz ProMotion).
+- GPU headroom, measured offscreen at 2800×1800 with 4× MSAA and no vsync (`STEPPER_BENCH`):
+
+  | Model | Triangles | GPU time per frame | Frame rate |
+  |---|---|---|---|
+  | KiCad board | 439k | 0.71 ms | 1,400 fps |
+  | M2V | 817k | 0.97 ms | 1,030 fps |
+  | Large structure | 1.05M | 0.91 ms | 1,100 fps |
+
+  Per-frame CPU work is a handful of draw calls plus egui (well under 1 ms).
 
 ## Debug switches (environment variables)
 
@@ -87,6 +96,6 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
 | `STEPPER_TRACE=1` | Print a startup timeline (window, GPU, parse, upload, first frame). |
 | `STEPPER_CAPTURE=out.png` | Render the loaded file, save a PNG, exit. |
 | `STEPPER_CLICK=fx,fy` | With capture: click at a window fraction first (tests picking and selection). |
-| `STEPPER_BENCH=N` | Orbit for N frames with vsync off; print frame rate and per-frame CPU time. |
+| `STEPPER_BENCH=N` | Orbit for N frames on screen, then N frames offscreen (GPU-bound); print both. |
 
 `stepper-bench [-v] [--instances] files…` loads files headlessly and prints timings and tessellation health.
