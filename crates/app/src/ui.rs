@@ -428,7 +428,7 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                         .on_hover_text(s.tess.first_errors.join("\n"));
                     }
                 } else {
-                    ui.label(weak(keys("Drop a .step / .stp / .x_t file, or press ⌘O").into_owned()));
+                    ui.label(weak(keys("Drop a .step / .x_t / .dxf file, or press ⌘O").into_owned()));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(doc) = &app.doc {
@@ -698,7 +698,7 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             painter.text(
                 egui::pos2(c.x, img.max.y + 30.0),
                 egui::Align2::CENTER_CENTER,
-                keys("Drop a STEP or Parasolid (.x_t) file here, or press ⌘O"),
+                keys("Drop a STEP, Parasolid (.x_t) or DXF file here, or press ⌘O"),
                 egui::FontId::proportional(15.0),
                 Color32::from_rgb(0x3a, 0x46, 0x5e),
             );

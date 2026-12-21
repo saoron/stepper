@@ -4,7 +4,7 @@
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     /// Point the camera looks at (orbit centre when nothing is picked).
     pub target: Vec3,
@@ -197,11 +197,9 @@ impl Camera {
                 lo_s = lo_s.max(p.dot(axis) - a1 * t * depth);
                 hi_s = hi_s.min(p.dot(axis) - a0 * t * depth);
             }
-            if lo_s <= hi_s {
-                0.5 * (lo_s + hi_s)
-            } else {
-                0.0
-            }
+            // On the binding axis lo_s == hi_s in exact arithmetic; rounding
+            // may cross them, and the midpoint is still the answer.
+            0.5 * (lo_s + hi_s)
         };
         self.target = c + r * shift(r, x0, x1, tx) + u * shift(u, y0, y1, ty);
         self.dist = d;

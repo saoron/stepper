@@ -15,6 +15,9 @@ pub const FLAG_HIDDEN: u32 = 1;
 pub const FLAG_SELECTED: u32 = 2;
 pub const FLAG_HOVER: u32 = 4;
 
+/// Lines count as hit within a square this many pixels wide.
+const PICK_LINE_PX: f32 = 9.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex {
@@ -28,6 +31,8 @@ struct Vertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct LineVertex {
     pos: [f32; 3],
+    /// RGBA8; alpha 0 marks a B-rep edge (edge colour, Edges toggle).
+    color: u32,
     id: u32,
 }
 
@@ -96,6 +101,8 @@ pub struct GpuModel {
     opaque: Vec<Draw>,
     transparent: Vec<Draw>,
     lines: Vec<LineDraw>,
+    /// Drawing linework: always drawn, and pickable.
+    wires: Vec<LineDraw>,
     /// Number of object ids (instances + 1, id 0 = none).
     pub id_count: u32,
     pub triangles: u64,
@@ -114,15 +121,37 @@ impl GpuModel {
         let mut opaque_idx: Vec<u32> = Vec::new();
         let mut trans_idx: Vec<u32> = Vec::new();
         let mut lines: Vec<LineVertex> = Vec::new();
+        let mut wires: Vec<LineVertex> = Vec::new();
         let mut instances: Vec<InstanceRaw> = vec![InstanceRaw::new(&Mat4::IDENTITY, 0)];
         let mut opaque = Vec::new();
         let mut transparent = Vec::new();
         let mut line_draws = Vec::new();
+        let mut wire_draws = Vec::new();
 
-        let pack_n = |n: [f32; 3]| -> [i16; 4] {
-            let q = |x: f32| (x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-            [q(n[0]), q(n[1]), q(n[2]), 0]
+        let q = |x: f32| (x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let pack_n = |n: [f32; 3]| -> [i16; 4] { [q(n[0]), q(n[1]), q(n[2]), 0] };
+        // Flat fills: zero normal, draw order in w (the shader biases depth by it).
+        let order = |m: &stepper_loader::stepper_kernel::Mesh, i: usize| -> Option<i16> {
+            let o = *m.flat_order.get(i)?;
+            (o >= 0.0).then(|| q(o))
         };
+        fn wire_verts<'a>(
+            m: &'a stepper_loader::stepper_kernel::Mesh,
+            xf: Option<&'a Mat4>,
+            id: u32,
+        ) -> impl Iterator<Item = LineVertex> + 'a {
+            m.wires
+                .iter()
+                .zip(&m.wire_colors)
+                .map(move |(p, c)| LineVertex {
+                    pos: match xf {
+                        Some(xf) => xf.transform_point3(Vec3::from_array(*p)).to_array(),
+                        None => *p,
+                    },
+                    color: *c | 0xff00_0000,
+                    id,
+                })
+        }
         let split = |m: &stepper_loader::stepper_kernel::Mesh,
                      base: u32,
                      o: &mut Vec<u32>,
@@ -141,6 +170,7 @@ impl GpuModel {
         // 1. Baked batch: meshes used once, transformed to world space.
         let (bo0, bt0) = (opaque_idx.len() as u32, trans_idx.len() as u32);
         let bl0 = lines.len() as u32;
+        let bw0 = wires.len() as u32;
         for (ii, inst) in scene.instances.iter().enumerate() {
             if uses[inst.mesh as usize] != 1 {
                 continue;
@@ -155,9 +185,15 @@ impl GpuModel {
                     .iter()
                     .zip(&m.normals)
                     .zip(&m.colors)
-                    .map(|((p, n), c)| Vertex {
+                    .enumerate()
+                    .map(|(i, ((p, n), c))| Vertex {
                         pos: xf.transform_point3(Vec3::from_array(*p)).to_array(),
-                        nrm: pack_n((nm * Vec3::from_array(*n)).normalize_or_zero().to_array()),
+                        nrm: match order(m, i) {
+                            Some(o) => [0, 0, 0, o],
+                            None => pack_n(
+                                (nm * Vec3::from_array(*n)).normalize_or_zero().to_array(),
+                            ),
+                        },
                         color: *c,
                         id,
                     }),
@@ -165,8 +201,10 @@ impl GpuModel {
             split(m, base, &mut opaque_idx, &mut trans_idx);
             lines.extend(m.lines.iter().map(|p| LineVertex {
                 pos: xf.transform_point3(Vec3::from_array(*p)).to_array(),
+                color: 0,
                 id,
             }));
+            wires.extend(wire_verts(m, Some(&xf), id));
         }
         let push_draw = |list: &mut Vec<Draw>, first: u32, end: u32, inst0: u32, n: u32| {
             if end > first {
@@ -185,6 +223,14 @@ impl GpuModel {
             line_draws.push(LineDraw {
                 first_vertex: bl0,
                 vertex_count: lines.len() as u32 - bl0,
+                first_instance: 0,
+                instance_count: 1,
+            });
+        }
+        if wires.len() as u32 > bw0 {
+            wire_draws.push(LineDraw {
+                first_vertex: bw0,
+                vertex_count: wires.len() as u32 - bw0,
                 first_instance: 0,
                 instance_count: 1,
             });
@@ -216,9 +262,13 @@ impl GpuModel {
                     .iter()
                     .zip(&m.normals)
                     .zip(&m.colors)
-                    .map(|((p, n), c)| Vertex {
+                    .enumerate()
+                    .map(|(i, ((p, n), c))| Vertex {
                         pos: *p,
-                        nrm: pack_n(*n),
+                        nrm: match order(m, i) {
+                            Some(o) => [0, 0, 0, o],
+                            None => pack_n(*n),
+                        },
                         color: *c,
                         id: 0,
                     }),
@@ -229,7 +279,11 @@ impl GpuModel {
             push_draw(&mut transparent, t0, trans_idx.len() as u32, inst0, n);
             if !m.lines.is_empty() {
                 let l0 = lines.len() as u32;
-                lines.extend(m.lines.iter().map(|p| LineVertex { pos: *p, id: 0 }));
+                lines.extend(m.lines.iter().map(|p| LineVertex {
+                    pos: *p,
+                    color: 0,
+                    id: 0,
+                }));
                 line_draws.push(LineDraw {
                     first_vertex: l0,
                     vertex_count: m.lines.len() as u32,
@@ -237,7 +291,23 @@ impl GpuModel {
                     instance_count: n,
                 });
             }
+            if !m.wires.is_empty() {
+                let w0 = wires.len() as u32;
+                wires.extend(wire_verts(m, None, 0));
+                wire_draws.push(LineDraw {
+                    first_vertex: w0,
+                    vertex_count: m.wires.len() as u32,
+                    first_instance: inst0,
+                    instance_count: n,
+                });
+            }
         }
+        // Wires follow the edges in one line buffer.
+        let off = lines.len() as u32;
+        for d in &mut wire_draws {
+            d.first_vertex += off;
+        }
+        lines.extend_from_slice(&wires);
 
         // Transparent indices follow the opaque ones in one buffer.
         let off = opaque_idx.len() as u32;
@@ -290,6 +360,7 @@ impl GpuModel {
             opaque,
             transparent,
             lines: line_draws,
+            wires: wire_draws,
             id_count: scene.instances.len() as u32 + 1,
             triangles,
             upload_ms: t0.elapsed().as_secs_f64() * 1000.0,
@@ -298,7 +369,7 @@ impl GpuModel {
     }
 
     pub fn draw_calls(&self) -> usize {
-        self.opaque.len() + self.transparent.len() + self.lines.len()
+        self.opaque.len() + self.transparent.len() + self.lines.len() + self.wires.len()
     }
 }
 
@@ -452,6 +523,7 @@ pub struct Renderer {
     line: wgpu::RenderPipeline,
     bg: wgpu::RenderPipeline,
     pick: wgpu::RenderPipeline,
+    pick_line: wgpu::RenderPipeline,
     pick_color: wgpu::Texture,
     pick_depth: wgpu::Texture,
     pick_read: wgpu::Buffer,
@@ -546,7 +618,7 @@ impl Renderer {
         let line_layout = wgpu::VertexBufferLayout {
             array_stride: size_of::<LineVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 3 => Uint32],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 2 => Unorm8x4, 3 => Uint32],
         };
         let ms = wgpu::MultisampleState {
             count: SAMPLES,
@@ -630,7 +702,7 @@ impl Renderer {
             "lines",
             "vs_line",
             "fs_line",
-            &[Some(line_layout), Some(inst_layout.clone())],
+            &[Some(line_layout.clone()), Some(inst_layout.clone())],
             wgpu::PrimitiveTopology::LineList,
             depth(false, wgpu::CompareFunction::GreaterEqual),
             &opaque_targets,
@@ -655,8 +727,18 @@ impl Renderer {
             "pick",
             "vs_pick",
             "fs_pick",
-            &[Some(mesh_layout), Some(inst_layout)],
+            &[Some(mesh_layout), Some(inst_layout.clone())],
             tri,
+            depth(true, wgpu::CompareFunction::Greater),
+            &pick_targets,
+            Default::default(),
+        );
+        let pick_line = pipeline(
+            "pick-lines",
+            "vs_pick_line",
+            "fs_pick",
+            &[Some(line_layout), Some(inst_layout)],
+            wgpu::PrimitiveTopology::LineList,
             depth(true, wgpu::CompareFunction::Greater),
             &pick_targets,
             Default::default(),
@@ -712,6 +794,7 @@ impl Renderer {
             line,
             bg,
             pick,
+            pick_line,
             pick_color,
             pick_depth,
             pick_read,
@@ -847,16 +930,15 @@ impl Renderer {
                 d.first_instance..d.first_instance + d.instance_count,
             );
         }
-        if style.edges {
-            if let Some(lb) = &m.lbuf {
-                pass.set_pipeline(&self.line);
-                pass.set_vertex_buffer(0, lb.slice(..));
-                for d in &m.lines {
-                    pass.draw(
-                        d.first_vertex..d.first_vertex + d.vertex_count,
-                        d.first_instance..d.first_instance + d.instance_count,
-                    );
-                }
+        if let Some(lb) = &m.lbuf {
+            pass.set_pipeline(&self.line);
+            pass.set_vertex_buffer(0, lb.slice(..));
+            let edges = if style.edges { &m.lines[..] } else { &[] };
+            for d in edges.iter().chain(&m.wires) {
+                pass.draw(
+                    d.first_vertex..d.first_vertex + d.vertex_count,
+                    d.first_instance..d.first_instance + d.instance_count,
+                );
             }
         }
         if !m.transparent.is_empty() {
@@ -1039,7 +1121,8 @@ impl Renderer {
         t.elapsed()
     }
 
-    /// Object id and world position under a physical pixel, if any.
+    /// Object id and world position under a physical pixel, if any. Faces
+    /// are hit exactly; drawing lines within a few pixels count too.
     pub fn pick(
         &mut self,
         gpu: &Gpu,
@@ -1049,13 +1132,37 @@ impl Renderer {
         viewport: Vec2,
     ) -> Option<(u32, Vec3)> {
         let m = self.model.as_ref()?;
+        let has_wires = !m.wires.is_empty();
         let ndc = Vec2::new(
             2.0 * (px.x + 0.5) / viewport.x - 1.0,
             1.0 - 2.0 * (px.y + 0.5) / viewport.y,
         );
-        let vp = Mat4::from_scale(Vec3::new(viewport.x, viewport.y, 1.0))
-            * Mat4::from_translation(Vec3::new(-ndc.x, -ndc.y, 0.0))
-            * cam.view_proj();
+        // Map a `span`-pixel square around the cursor onto the 1x1 target.
+        let window = |span: f32| {
+            Mat4::from_scale(Vec3::new(viewport.x / span, viewport.y / span, 1.0))
+                * Mat4::from_translation(Vec3::new(-ndc.x, -ndc.y, 0.0))
+                * cam.view_proj()
+        };
+        let hit = self
+            .pick_pass(gpu, cam, style, window(1.0), false)
+            .or_else(|| {
+                has_wires
+                    .then(|| self.pick_pass(gpu, cam, style, window(PICK_LINE_PX), true))
+                    .flatten()
+            });
+        let (id, depth) = hit?;
+        Some((id, cam.unproject(ndc, depth)))
+    }
+
+    fn pick_pass(
+        &mut self,
+        gpu: &Gpu,
+        cam: &Camera,
+        style: &Style,
+        vp: Mat4,
+        lines: bool,
+    ) -> Option<(u32, f32)> {
+        let m = self.model.as_ref()?;
         let g = self.globals_for(cam, vp, style);
         gpu.queue
             .write_buffer(&self.pick_globals, 0, bytemuck::bytes_of(&g));
@@ -1087,16 +1194,28 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.pick_bind, &[]);
-            pass.set_pipeline(&self.pick);
-            pass.set_vertex_buffer(0, m.vbuf.slice(..));
             pass.set_vertex_buffer(1, m.inst.slice(..));
-            pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            for d in m.opaque.iter().chain(&m.transparent) {
-                pass.draw_indexed(
-                    d.first_index..d.first_index + d.index_count,
-                    d.base_vertex,
-                    d.first_instance..d.first_instance + d.instance_count,
-                );
+            if lines {
+                let Some(lb) = &m.lbuf else { return None };
+                pass.set_pipeline(&self.pick_line);
+                pass.set_vertex_buffer(0, lb.slice(..));
+                for d in &m.wires {
+                    pass.draw(
+                        d.first_vertex..d.first_vertex + d.vertex_count,
+                        d.first_instance..d.first_instance + d.instance_count,
+                    );
+                }
+            } else {
+                pass.set_pipeline(&self.pick);
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                for d in m.opaque.iter().chain(&m.transparent) {
+                    pass.draw_indexed(
+                        d.first_index..d.first_index + d.index_count,
+                        d.base_vertex,
+                        d.first_instance..d.first_instance + d.instance_count,
+                    );
+                }
             }
         }
         let copy = |enc: &mut wgpu::CommandEncoder, tex: &wgpu::Texture, aspect, offset| {
@@ -1149,7 +1268,7 @@ impl Renderer {
         if id == 0 || depth <= 0.0 {
             return None;
         }
-        Some((id, cam.unproject(ndc, depth)))
+        Some((id, depth))
     }
 }
 

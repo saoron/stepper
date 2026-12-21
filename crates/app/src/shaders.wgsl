@@ -1,4 +1,5 @@
-// Stepper shaders: shaded faces, B-rep edge lines, id picking, background.
+// Stepper shaders: shaded faces, flat drawing fills, B-rep edges and drawing
+// lines, id picking, background.
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -55,6 +56,29 @@ fn offset_of(id: u32) -> vec3<f32> {
     return offsets[id].xyz * g.explode.x;
 }
 
+// Flat fills (zero normal) carry their draw order in nrm.w: later fills sit
+// a hair nearer the viewer so overlapping, coplanar fills stack in order.
+fn fill_bias(c: vec4<f32>, n: vec4<f32>) -> vec4<f32> {
+    if (dot(n.xyz, n.xyz) > 1e-6) { return c; }
+    var o = c;
+    if (g.params.x > 0.5) {
+        o.z = o.z + n.w * 2e-5 * o.w;
+    } else {
+        o.z = o.z * (1.0 + n.w * 2e-4);
+    }
+    return o;
+}
+
+// Lines nudge toward the viewer so they win over their faces; drawing lines
+// (coloured) also clear the flat fills under them.
+fn line_nudge(c: vec4<f32>, drawing: bool) -> vec4<f32> {
+    var o = c;
+    var k = 1e-7;
+    if (drawing && g.params.x > 0.5) { k = 4e-5; }
+    o.z = o.z * g.params.y + k * o.w;
+    return o;
+}
+
 // ---------------------------------------------------------------------------
 
 struct MeshIn {
@@ -85,12 +109,22 @@ fn vs_mesh(v: MeshIn, i: Inst) -> MeshOut {
     if ((f & 1u) != 0u) {
         o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
     } else {
-        o.clip = g.view_proj * vec4<f32>(w, 1.0);
+        o.clip = fill_bias(g.view_proj * vec4<f32>(w, 1.0), v.nrm);
     }
     return o;
 }
 
 fn shade(in: MeshOut) -> vec4<f32> {
+    // Flat fill: its own colour, unlit.
+    if (dot(in.nrm, in.nrm) < 1e-10) {
+        var c = in.color.rgb;
+        if ((in.flags & 2u) != 0u) {
+            c = mix(c, g.sel_color.rgb, 0.8);
+        } else if ((in.flags & 4u) != 0u) {
+            c = mix(c, g.sel_color.rgb, 0.4);
+        }
+        return vec4<f32>(c, in.color.a);
+    }
     var n = normalize(in.nrm);
     var v: vec3<f32>;
     if (g.params.x > 0.5) {
@@ -127,12 +161,15 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
 
 struct LineIn {
     @location(0) pos: vec3<f32>,
+    // Alpha 0: a B-rep edge, drawn in the edge colour.
+    @location(2) color: vec4<f32>,
     @location(3) id: u32,
 };
 
 struct LineOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) @interpolate(flat) flags: u32,
+    @location(1) color: vec4<f32>,
 };
 
 @vertex
@@ -141,19 +178,27 @@ fn vs_line(v: LineIn, i: Inst) -> LineOut {
     let id = v.id + i.id;
     let f = flag_of(id);
     o.flags = f;
+    o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
     if ((f & 1u) != 0u) {
         o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
     } else {
-        var c = g.view_proj * vec4<f32>(xform_point(i, v.pos) + offset_of(id), 1.0);
-        // Reversed-Z: nudge toward the camera so edges win over their faces.
-        c.z = c.z * g.params.y + 1e-7 * c.w;
-        o.clip = c;
+        let c = g.view_proj * vec4<f32>(xform_point(i, v.pos) + offset_of(id), 1.0);
+        o.clip = line_nudge(c, v.color.a > 0.0);
     }
     return o;
 }
 
 @fragment
 fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
+    if (in.color.a > 0.0) {
+        var c = in.color.rgb;
+        if ((in.flags & 2u) != 0u) {
+            c = mix(c, g.sel_color.rgb, 0.8);
+        } else if ((in.flags & 4u) != 0u) {
+            c = mix(c, g.sel_color.rgb, 0.45);
+        }
+        return vec4<f32>(c, 1.0);
+    }
     if ((in.flags & 2u) != 0u) {
         return vec4<f32>(g.sel_color.rgb * 0.6, 1.0);
     }
@@ -178,7 +223,22 @@ fn vs_pick(v: MeshIn, i: Inst) -> PickOut {
     if ((f & 1u) != 0u) {
         o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
     } else {
-        o.clip = g.view_proj * vec4<f32>(xform_point(i, v.pos) + offset_of(id), 1.0);
+        o.clip = fill_bias(g.view_proj * vec4<f32>(xform_point(i, v.pos) + offset_of(id), 1.0), v.nrm);
+    }
+    return o;
+}
+
+@vertex
+fn vs_pick_line(v: LineIn, i: Inst) -> PickOut {
+    var o: PickOut;
+    let id = v.id + i.id;
+    let f = flag_of(id);
+    o.id = id;
+    if ((f & 1u) != 0u) {
+        o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+    } else {
+        let c = g.view_proj * vec4<f32>(xform_point(i, v.pos) + offset_of(id), 1.0);
+        o.clip = line_nudge(c, true);
     }
     return o;
 }

@@ -53,21 +53,22 @@ jobs:
       - name: Build
         run: cargo build --release -p stepper
 
-      # Opens the window, renders the test assembly and saves a screenshot.
-      - name: Render the test assembly
+      # Opens the window, renders the test assembly and drawing, and saves
+      # a screenshot of each.
+      - name: Render the test assembly and drawing
         shell: bash
-        env:
-          STEPPER_CAPTURE: windows.png
         run: |
-          timeout 300 target/release/stepper.exe testdata/stairs.step
+          STEPPER_CAPTURE=windows.png timeout 300 target/release/stepper.exe testdata/stairs.step
           test -s windows.png
+          STEPPER_CAPTURE=windows-dxf.png timeout 300 target/release/stepper.exe testdata/drawing.dxf
+          test -s windows-dxf.png
 
-      - name: Upload the screenshot
+      - name: Upload the screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: screenshot-windows
-          path: windows.png
+          path: windows*.png
           if-no-files-found: ignore
 
       - name: Package
@@ -146,20 +147,20 @@ jobs:
           SKIP_WINDOWS: "1"
         run: scripts/release.sh
 
-      - name: Render the test assembly
+      - name: Render the test assembly and drawing
         continue-on-error: true
-        env:
-          STEPPER_CAPTURE: macos.png
         run: |
-          perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/stairs.step
+          STEPPER_CAPTURE=macos.png perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/stairs.step
           test -s macos.png
+          STEPPER_CAPTURE=macos-dxf.png perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/drawing.dxf
+          test -s macos-dxf.png
 
-      - name: Upload the screenshot
+      - name: Upload the screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: screenshot-macos
-          path: macos.png
+          path: macos*.png
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4

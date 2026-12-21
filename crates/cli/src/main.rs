@@ -25,7 +25,7 @@ fn main() {
         }
     }
     if files.is_empty() {
-        eprintln!("usage: stepper-bench [-v] [--instances] <file.step|file.x_t>...");
+        eprintln!("usage: stepper-bench [-v] [--instances] <file.step|file.x_t|file.dxf>...");
         std::process::exit(2);
     }
     let opts = TessOptions::default();

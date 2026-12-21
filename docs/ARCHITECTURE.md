@@ -46,6 +46,8 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
                                    main thread swaps it in and draws
 ```
 
+DXF takes a shorter path. `crates/dxf` reads the file and builds meshes directly: a drawing has no B-rep and no faces to tessellate. The loader turns its layers and block references into the same `Scene`.
+
 - **STEP reader.**
   - The file is memory-mapped and the DATA section is split into chunks at record boundaries.
   - Chunks are scanned and parsed in parallel, straight into a typed entity enum. There is no generic AST.
@@ -60,6 +62,31 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
   - Interior grid points get a 1e-12 deterministic jitter before the CDT. A regular grid is all cocircular, which would push every Delaunay predicate into exact arithmetic.
   - Every result is checked against the boundary's vector area, which any correct triangulation of the face reproduces. If it fails, the face is triangulated once more with the boundary jittered too, and the better mesh is kept.
   - Over a 303-file STEP corpus (866k faces), 31 faces fail (0.004%); over 85 Parasolid files (461k faces), 104 (0.02%). A failed face is skipped and reported; it never blocks the file.
+- **DXF reader and builder.**
+  - **Reading.**
+    - Group-code pairs come from ASCII or binary DXF.
+    - Text is UTF-8, falling back to cp1252 for drawings older than AutoCAD 2007.
+    - The reader keeps layers, blocks and entities in a `Document`.
+  - **Building.**
+    - The builder walks model space, or paper space when model space is empty.
+    - INSERTs expand recursively, up to depth 24, with a full 4×4 transform: OCS, scale, rotation and arrays.
+    - Entities on layer `0` inside a block take the reference's layer, and BYBLOCK takes the reference's colour, as in AutoCAD.
+  - **Meshes.**
+    - Each layer gets one merged mesh.
+    - Each top-level block reference becomes a tree node.
+    - References that share a block, layer and BYBLOCK colour share one mesh, so repeated symbols (pads, bolts) are GPU-instanced.
+  - **Linework.**
+    - Linework becomes coloured line lists (`Mesh::wires`), drawn whatever the edges toggle says.
+    - Arcs are split to a sagitta tolerance scaled to the drawing.
+  - **Fills.**
+    - Hatches, SOLIDs, wide polylines and text become unlit triangles, each with a draw order (`Mesh::flat_order`). Later entities draw over earlier ones, and text over all fills.
+    - Regions are filled even-odd by a constrained Delaunay triangulation (spade) and a parity flood fill.
+    - Loops that are convex and do not overlap (pads, the bulk of a board drawing) are fanned instead. A round pad has every point on one circle, which pushes each Delaunay predicate into exact arithmetic; the fan cut the build of a 16 MB board drawing from 200 ms to 33 ms.
+    - Pattern hatches become clipped families of dashed lines.
+  - **Text.** Glyph outlines come from the bundled Ubuntu Light font (skrifa). Each glyph is triangulated once and cached.
+  - **Limits.**
+    - A hatch that would need over 5,000 lines per family is drawn as its outline.
+    - A drawing past 80M vertices is cut short with a warning.
 - **Renderer.**
   - A part used once is transformed to world space and merged into one big draw. A part used two or more times is GPU-instanced, so 1,155 instances cost 149 draws.
   - Vertices are 28 bytes: position f32×3, normal snorm16×4, colour RGBA8, object id.
@@ -67,8 +94,17 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
   - 4× MSAA is resolved to an sRGB surface; egui draws in the same pass.
   - Frames render only on input or animation. An idle window uses no GPU.
   - Picking is a 1×1 render of object id + depth, read back immediately. It drives selection, the right-click menu, orbit about the point under the cursor, and zoom to cursor.
+  - Lines need a wider target. When the pick hits no triangle, a second pass draws only lines, with a 9-pixel square around the cursor mapped onto the one pick pixel. A click within about 4 pixels of a line selects its layer or block.
+  - Drawing fills have a zero normal; the fragment shader shades those flat, and the selection and hover tints still apply.
+    - Their draw order rides in the normal's w and becomes a tiny depth bias, so coplanar fills stack in file order with no z-fighting.
+    - In orthographic the bias is in clip space; in perspective it is relative.
+  - Lines carry their own colour.
   - Explode: each object id has an offset (its centre's distance from the assembly centre, or one axis of it, scaled so the farthest part moves 1.5× the assembly radius) in a storage buffer. The slider only changes one uniform, so dragging it costs nothing.
   - The view cube and context menu are egui shapes. Cube labels are text meshes mapped onto the faces, so they turn and foreshorten with the cube.
+- **Plan view.**
+  - A scene with no depth (z extent under a millionth of its width) is a flat drawing. It opens from the top, in orthographic, on a light sheet instead of the blue gradient.
+  - The next 3D model gets the user's projection back.
+  - Until the camera is moved, a window resize refits the view. A window that settles to its size after the first frame still frames the whole sheet.
 - **Startup.**
   - A file passed on the command line starts loading in the first line of `main()`, before AppKit is up.
   - A Finder/Dock open arrives as an Apple Event. Window creation is deferred to `about_to_wait`, so that event is handled first, and parsing overlaps window and GPU creation.
@@ -83,6 +119,7 @@ Load time on the CPU, minimum of 30 runs of `stepper-bench`:
 | KiCad board assembly (753 parts, 3,143 instances) | 84 MB | 19 ms | 6 ms | 22 ms | 50 ms | 650k |
 | KiCad board assembly (128 parts, 1,054 instances) | 18 MB | 5 ms | 2 ms | 16 ms | 24 ms | 432k |
 | Creo assembly (3,955 parts) | 114 MB | 28 ms | 13 ms | 57 ms | 104 ms | 817k |
+| PCB fabrication drawing, DXF (596 layers and blocks) | 16 MB | 17 ms | 32 ms | – | 52 ms | 1.28M |
 
 - Launch to first frame with the model, opening the 84 MB board: about 240 ms. About 190 ms of that is AppKit launch, window creation and the first display pass; the 50 ms load runs alongside it.
 - Orbiting holds the display rate (120 Hz ProMotion).
@@ -113,6 +150,7 @@ The same code builds for Windows; only the platform shell differs.
 | `STEPPER_TRACE=1` | Print a startup timeline (window, GPU, parse, upload, first frame). |
 | `STEPPER_CAPTURE=out.png` | Render the loaded file, save a PNG, exit. |
 | `STEPPER_CLICK=fx,fy` | With capture: click at a window fraction first (tests picking and selection). |
+| `STEPPER_CLICK_AT=x,y,z[,dx,dy]` | With capture: click where that model point (mm) lands, offset by dx, dy pixels. It does not depend on the window size, which makes it the reliable way to test line picking. |
 | `STEPPER_RCLICK=fx,fy` | With capture: open the right-click menu there. |
 | `STEPPER_VIEW=x,y,z` | With capture: look from that direction, as a view cube click does. |
 | `STEPPER_EXPLODE=t[,x\|y\|z]` | With capture: explode by `t` (0–1), in all directions or along one axis. |

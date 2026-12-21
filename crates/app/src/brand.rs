@@ -15,6 +15,9 @@ pub const SKY: Color32 = Color32::from_rgb(0x00, 0x99, 0xf6);
 /// Viewport background, top and bottom (sRGB), after the logo's cube stroke.
 pub const BG_TOP: [f32; 3] = [0x32 as f32 / 255.0, 0x6f as f32 / 255.0, 0x9e as f32 / 255.0];
 pub const BG_BOTTOM: [f32; 3] = [0xdc as f32 / 255.0, 0xe7 as f32 / 255.0, 0xee as f32 / 255.0];
+/// Background for flat drawings: a sheet of paper, cool and nearly white.
+pub const PAPER_TOP: [f32; 3] = [0xfb as f32 / 255.0, 0xfc as f32 / 255.0, 0xfd as f32 / 255.0];
+pub const PAPER_BOTTOM: [f32; 3] = [0xe9 as f32 / 255.0, 0xee as f32 / 255.0, 0xf3 as f32 / 255.0];
 
 pub fn rgb(c: Color32) -> [f32; 3] {
     [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0]

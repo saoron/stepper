@@ -110,6 +110,11 @@ pub struct AppState {
     bench_start: Option<Instant>,
     bench_cpu: Duration,
     pending_fit: bool,
+    /// The camera as the last automatic fit left it.
+    auto_fit: Option<Camera>,
+    /// The open document is a flat drawing shown in plan view.
+    plan_view: bool,
+    ortho_before_plan: bool,
     /// At launch, hold the first frame briefly so a document delivered by the
     /// OS can start loading before the (blocking) first drawable acquire.
     startup_hold: Option<Instant>,
@@ -201,6 +206,9 @@ impl AppState {
             bench_start: None,
             bench_cpu: Duration::ZERO,
             pending_fit: false,
+            auto_fit: None,
+            plan_view: false,
+            ortho_before_plan: false,
             startup_hold: None,
         }
     }
@@ -226,8 +234,10 @@ impl AppState {
         let file = rfd::FileDialog::new()
             .set_title("Open CAD file")
             .add_filter(
-                "CAD (STEP, Parasolid)",
-                &["step", "stp", "STEP", "STP", "x_t", "X_T", "xmt_txt"],
+                "CAD (STEP, Parasolid, DXF)",
+                &[
+                    "step", "stp", "STEP", "STP", "x_t", "X_T", "xmt_txt", "dxf", "DXF",
+                ],
             )
             .add_filter("All files", &["*"])
             .pick_file();
@@ -254,6 +264,7 @@ impl AppState {
                 if let Some(r) = scene.roots.first() {
                     self.ui.expanded.insert(*r);
                 }
+                let plan = scene.plan;
                 let doc = Doc {
                     path: out.path,
                     load_time: out.elapsed,
@@ -264,9 +275,35 @@ impl AppState {
                     scene,
                 };
                 self.renderer.model = Some(model);
+                let start_hidden: Vec<u32> = (0..doc.scene.nodes.len() as u32)
+                    .filter(|&n| doc.scene.nodes[n as usize].hidden)
+                    .collect();
                 self.doc = Some(doc);
+                // Layers the file switched off: listed, hidden, one click away.
+                for n in start_hidden {
+                    self.apply_hidden(n, true);
+                }
                 self.update_explode();
-                self.cam.set_view(View::Iso);
+                // Flat drawings open like a sheet: from the top, no perspective.
+                // A model after a drawing gets the user's projection back.
+                if plan {
+                    if !self.plan_view {
+                        self.ortho_before_plan = self.cam.ortho;
+                    }
+                    self.cam.ortho = true;
+                    self.cam.set_view(View::Top);
+                } else {
+                    if self.plan_view {
+                        self.cam.ortho = self.ortho_before_plan;
+                    }
+                    self.cam.set_view(View::Iso);
+                }
+                self.plan_view = plan;
+                (self.style.background_top, self.style.background_bottom) = if plan {
+                    (brand::PAPER_TOP, brand::PAPER_BOTTOM)
+                } else {
+                    (brand::BG_TOP, brand::BG_BOTTOM)
+                };
                 // Fit after the next UI pass, once panel sizes are known.
                 self.pending_fit = true;
             }
@@ -354,6 +391,7 @@ impl AppState {
     fn fit_now(&mut self) {
         self.anim = None;
         self.cam = self.fitted(self.cam);
+        self.auto_fit = Some(self.cam);
         self.window.request_redraw();
     }
 
@@ -714,6 +752,10 @@ impl AppState {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(s) => {
                 self.gpu.resize(s.width, s.height);
+                // Untouched since the fit on load: keep the model framed.
+                if self.auto_fit == Some(self.cam) && self.anim.is_none() {
+                    self.pending_fit = true;
+                }
                 self.cam.aspect = s.width.max(1) as f32 / s.height.max(1) as f32;
                 self.window.request_redraw();
             }
@@ -956,9 +998,24 @@ impl AppState {
         }
         // STEPPER_CLICK=fx,fy (window fractions) simulates a click before the capture.
         if capture.is_some() && self.capture_frames == 2 {
-            if let Some((fx, fy)) = std::env::var("STEPPER_CLICK").ok().and_then(|v| {
-                let (a, b) = v.split_once(',')?;
-                Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+            // STEPPER_CLICK_AT=x,y,z[,dx,dy] clicks where that world point (mm)
+            // lands, offset by dx, dy physical pixels.
+            let at = std::env::var("STEPPER_CLICK_AT").ok().and_then(|v| {
+                let c: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if c.len() < 3 {
+                    return None;
+                }
+                let ndc = self.cam.view_proj().project_point3(Vec3::new(c[0], c[1], c[2]));
+                let vp = self.viewport();
+                let px = Vec2::new((ndc.x + 1.0) * 0.5 * vp.x, (1.0 - ndc.y) * 0.5 * vp.y);
+                let off = Vec2::new(c.get(3).copied().unwrap_or(0.0), c.get(4).copied().unwrap_or(0.0));
+                Some((px + off) / vp)
+            });
+            if let Some((fx, fy)) = at.map(|p| (p.x, p.y)).or_else(|| {
+                std::env::var("STEPPER_CLICK").ok().and_then(|v| {
+                    let (a, b) = v.split_once(',')?;
+                    Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+                })
             }) {
                 let px = Vec2::new(fx, fy) * self.viewport();
                 self.click(px);
@@ -1002,7 +1059,7 @@ impl AppState {
             .filter(|_| self.capture_frames >= 4 && self.anim.is_none());
         let t_frame = Instant::now();
         self.frames_drawn += 1;
-        self.renderer.render(
+        let drawn = self.renderer.render(
             &mut self.gpu,
             &self.cam,
             &self.style,
@@ -1053,7 +1110,9 @@ impl AppState {
             self.window.request_redraw();
             return;
         }
-        if shoot.is_some() {
+        // No surface texture this frame (e.g. right after a resize): the
+        // shot was not taken; try again on the next one.
+        if shoot.is_some() && drawn {
             event_loop.exit();
             return;
         }

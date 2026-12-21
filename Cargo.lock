@@ -2795,6 +2795,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "stepper-dxf"
+version = "0.2.0"
+dependencies = [
+ "epaint_default_fonts",
+ "glam",
+ "memchr",
+ "rayon",
+ "rustc-hash 2.1.5",
+ "skrifa",
+ "spade",
+ "stepper-kernel",
+]
+
+[[package]]
 name = "stepper-kernel"
 version = "0.2.0"
 dependencies = [
@@ -2810,6 +2824,7 @@ dependencies = [
  "glam",
  "memmap2",
  "rayon",
+ "stepper-dxf",
  "stepper-kernel",
  "stepper-step",
  "stepper-xt",

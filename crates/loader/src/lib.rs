@@ -23,6 +23,8 @@ pub struct SceneNode {
     pub children: Vec<u32>,
     /// Instances owned directly by this node.
     pub instances: Vec<u32>,
+    /// Starts hidden (e.g. a drawing layer that is switched off).
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,6 +54,8 @@ pub struct Scene {
     /// World-space bounds of each instance's mesh (mm), parallel to
     /// `instances`. An instance without triangles gets its origin.
     pub instance_bounds: Vec<([f32; 3], [f32; 3])>,
+    /// A flat drawing: best seen from the top, in parallel projection.
+    pub plan: bool,
     pub stats: LoadStats,
 }
 
@@ -59,6 +63,7 @@ pub struct Scene {
 pub enum Format {
     Step,
     Parasolid,
+    Dxf,
 }
 
 pub fn detect(buf: &[u8], path: Option<&Path>) -> Option<Format> {
@@ -68,10 +73,14 @@ pub fn detect(buf: &[u8], path: Option<&Path>) -> Option<Format> {
     if stepper_xt::is_xt(buf) {
         return Some(Format::Parasolid);
     }
+    if stepper_dxf::is_dxf(buf) {
+        return Some(Format::Dxf);
+    }
     let ext = path?.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "step" | "stp" | "p21" => Some(Format::Step),
         "x_t" | "xmt_txt" => Some(Format::Parasolid),
+        "dxf" => Some(Format::Dxf),
         _ => None,
     }
 }
@@ -92,7 +101,7 @@ pub fn load_path(path: &Path, opts: &TessOptions) -> Result<Scene, String> {
 pub fn load_bytes(buf: &[u8], path: Option<&Path>, opts: &TessOptions) -> Result<Scene, String> {
     let t0 = Instant::now();
     let fmt =
-        detect(buf, path).ok_or("unrecognized file format (expected STEP or Parasolid X_T)")?;
+        detect(buf, path).ok_or("unrecognized file format (expected STEP, Parasolid X_T or DXF)")?;
     let mut stats = LoadStats {
         bytes: buf.len(),
         ..Default::default()
@@ -112,6 +121,18 @@ pub fn load_bytes(buf: &[u8], path: Option<&Path>, opts: &TessOptions) -> Result
             let m = stepper_xt::read(buf)?;
             stats.parse = t.elapsed();
             m
+        }
+        Format::Dxf => {
+            stats.format = "DXF";
+            let name = path
+                .and_then(|p| p.file_stem())
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Drawing".into());
+            let d = stepper_dxf::read(buf, &name)?;
+            let mut scene = drawing_scene(d, &mut stats);
+            stats.total = t0.elapsed();
+            scene.stats = stats;
+            return Ok(scene);
         }
     };
     let mut scene = build_scene(model, opts, &mut stats);
@@ -143,6 +164,7 @@ fn build_scene(model: Model, opts: &TessOptions, stats: &mut LoadStats) -> Scene
             parent,
             children: vec![],
             instances: vec![],
+            hidden: false,
         });
         for &p in &node.parts {
             scene.nodes[id as usize].instances.push(inst.len() as u32);
@@ -221,6 +243,60 @@ fn build_scene(model: Model, opts: &TessOptions, stats: &mut LoadStats) -> Scene
     scene
 }
 
+/// A DXF drawing as a scene: its tree as is, transforms scaled to mm.
+fn drawing_scene(d: stepper_dxf::Drawing, stats: &mut LoadStats) -> Scene {
+    stats.parse = d.parse;
+    stats.build = d.build;
+    stats.entities = d.entities;
+    stats.warnings.extend(d.warnings);
+    let unit = DMat4::from_scale(DVec3::splat(d.unit_to_mm));
+    let mut scene = Scene {
+        meshes: d.meshes,
+        roots: d.roots,
+        ..Default::default()
+    };
+    for (ni, n) in d.nodes.into_iter().enumerate() {
+        let mut instances = Vec::with_capacity(n.instances.len());
+        for (mesh, m) in n.instances {
+            instances.push(scene.instances.len() as u32);
+            scene.instances.push(Instance {
+                mesh,
+                transform: (unit * m).as_mat4(),
+                node: ni as u32,
+            });
+        }
+        scene.nodes.push(SceneNode {
+            name: n.name,
+            parent: n.parent,
+            children: n.children,
+            instances,
+            hidden: n.hidden,
+        });
+    }
+    scene.instance_bounds = instance_bounds(&scene);
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for (a, b) in &scene.instance_bounds {
+        for k in 0..3 {
+            lo[k] = lo[k].min(a[k]);
+            hi[k] = hi[k].max(b[k]);
+        }
+    }
+    if lo[0] <= hi[0] {
+        scene.bounds = Some((lo, hi));
+        let xy = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        scene.plan = hi[2] - lo[2] <= xy * 1e-6;
+    }
+    stats.tess.triangles = scene
+        .instances
+        .iter()
+        .map(|i| scene.meshes[i.mesh as usize].triangle_count())
+        .sum();
+    stats.parts = scene.meshes.len();
+    stats.instances = scene.instances.len();
+    scene
+}
+
 /// World AABB of every instance, from its mesh's local AABB.
 fn instance_bounds(scene: &Scene) -> Vec<([f32; 3], [f32; 3])> {
     use stepper_kernel::glam::Vec3;
@@ -228,9 +304,8 @@ fn instance_bounds(scene: &Scene) -> Vec<([f32; 3], [f32; 3])> {
         .meshes
         .par_iter()
         .map(|m| {
-            let mut it = m.positions.iter().map(|p| Vec3::from_array(*p));
-            let first = it.next()?;
-            Some(it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
+            m.bounds()
+                .map(|(a, b)| (Vec3::from_array(a), Vec3::from_array(b)))
         })
         .collect();
     scene

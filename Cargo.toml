@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/step", "crates/xt", "crates/loader", "crates/app", "crates/cli"]
+members = ["crates/kernel", "crates/step", "crates/xt", "crates/dxf", "crates/loader", "crates/app", "crates/cli"]
 
 [workspace.package]
 version = "0.2.0"
@@ -11,6 +11,7 @@ license = "MIT OR Apache-2.0"
 stepper-kernel = { path = "crates/kernel" }
 stepper-step = { path = "crates/step" }
 stepper-xt = { path = "crates/xt" }
+stepper-dxf = { path = "crates/dxf" }
 stepper-loader = { path = "crates/loader" }
 glam = "0.34"
 rayon = "1.12"
