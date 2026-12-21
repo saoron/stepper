@@ -1,21 +1,25 @@
 //! `stepper-bench <files...>`: load each file headlessly and report timings
-//! and tessellation health. Use `-v` to print the first face errors.
+//! and tessellation health. Use `-v` to print the first face errors and
+//! `--instances` to list every placed part with its world bounds.
 
 use std::path::PathBuf;
 use stepper_loader::stepper_kernel::TessOptions;
 
 fn main() {
     let mut verbose = false;
+    let mut dump = false;
     let mut files: Vec<PathBuf> = Vec::new();
     for a in std::env::args().skip(1) {
         if a == "-v" {
             verbose = true;
+        } else if a == "--instances" {
+            dump = true;
         } else {
             files.push(a.into());
         }
     }
     if files.is_empty() {
-        eprintln!("usage: stepper-bench [-v] <file.step|file.x_t>...");
+        eprintln!("usage: stepper-bench [-v] [--instances] <file.step|file.x_t>...");
         std::process::exit(2);
     }
     let opts = TessOptions::default();
@@ -54,6 +58,43 @@ fn main() {
                     }
                     if let Some((lo, hi)) = scene.bounds {
                         println!("    bounds mm: {lo:?} .. {hi:?}");
+                    }
+                }
+                if dump {
+                    for (i, inst) in scene.instances.iter().enumerate() {
+                        let Some((lo, hi)) = scene.meshes[inst.mesh as usize].bounds() else {
+                            continue;
+                        };
+                        let (mut a, mut b) =
+                            (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
+                        for c in 0..8 {
+                            let p = glam::Vec3::new(
+                                if c & 1 == 0 { lo[0] } else { hi[0] },
+                                if c & 2 == 0 { lo[1] } else { hi[1] },
+                                if c & 4 == 0 { lo[2] } else { hi[2] },
+                            );
+                            let w = inst.transform.transform_point3(p);
+                            a = a.min(w);
+                            b = b.max(w);
+                        }
+                        let mut path = Vec::new();
+                        let mut n = Some(inst.node);
+                        while let Some(x) = n {
+                            path.push(scene.nodes[x as usize].name.as_str());
+                            n = scene.nodes[x as usize].parent;
+                        }
+                        path.reverse();
+                        println!(
+                            "    inst {i:>5} mesh {:>5} [{:9.2} {:9.2} {:9.2}] .. [{:9.2} {:9.2} {:9.2}] {}",
+                            inst.mesh,
+                            a.x,
+                            a.y,
+                            a.z,
+                            b.x,
+                            b.y,
+                            b.z,
+                            path.join(" / ")
+                        );
                     }
                 }
             }

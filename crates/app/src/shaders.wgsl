@@ -1,0 +1,204 @@
+// Stepper shaders: shaded faces, B-rep edge lines, id picking, background.
+
+struct Globals {
+    view_proj: mat4x4<f32>,
+    // Camera basis in world space (xyz) — w unused.
+    cam_pos: vec4<f32>,
+    cam_fwd: vec4<f32>,
+    cam_up: vec4<f32>,
+    light_dir: vec4<f32>,
+    // x: ortho (1/0), y: line depth scale, z: edge darkness, w: highlight mix
+    params: vec4<f32>,
+    sel_color: vec4<f32>,
+    bg_top: vec4<f32>,
+    bg_bottom: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+// Per-instance-id flags: bit0 hidden, bit1 selected, bit2 hovered.
+@group(0) @binding(1) var<storage, read> flags: array<u32>;
+
+struct Inst {
+    @location(4) r0: vec4<f32>,
+    @location(5) r1: vec4<f32>,
+    @location(6) r2: vec4<f32>,
+    @location(7) id: u32,
+};
+
+fn xform_point(i: Inst, p: vec3<f32>) -> vec3<f32> {
+    let h = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(i.r0, h), dot(i.r1, h), dot(i.r2, h));
+}
+
+fn xform_dir(i: Inst, n: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(i.r0.xyz, n), dot(i.r1.xyz, n), dot(i.r2.xyz, n));
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+fn flag_of(id: u32) -> u32 {
+    let n = arrayLength(&flags);
+    if (id < n) { return flags[id]; }
+    return 0u;
+}
+
+// ---------------------------------------------------------------------------
+
+struct MeshIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) nrm: vec4<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) id: u32,
+};
+
+struct MeshOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) nrm: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) @interpolate(flat) flags: u32,
+};
+
+@vertex
+fn vs_mesh(v: MeshIn, i: Inst) -> MeshOut {
+    var o: MeshOut;
+    let id = v.id + i.id;
+    let f = flag_of(id);
+    let w = xform_point(i, v.pos);
+    o.world = w;
+    o.nrm = xform_dir(i, v.nrm.xyz);
+    o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
+    o.flags = f;
+    if ((f & 1u) != 0u) {
+        o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+    } else {
+        o.clip = g.view_proj * vec4<f32>(w, 1.0);
+    }
+    return o;
+}
+
+fn shade(in: MeshOut) -> vec4<f32> {
+    var n = normalize(in.nrm);
+    var v: vec3<f32>;
+    if (g.params.x > 0.5) {
+        v = -g.cam_fwd.xyz;
+    } else {
+        v = normalize(g.cam_pos.xyz - in.world);
+    }
+    // Two-sided lighting: open shells and flipped faces still read correctly.
+    if (dot(n, v) < 0.0) { n = -n; }
+    let l = g.light_dir.xyz;
+    let diff = max(dot(n, l), 0.0);
+    let h = normalize(l + v);
+    let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.22;
+    let hemi = 0.5 + 0.5 * dot(n, g.cam_up.xyz);
+    let ambient = mix(0.22, 0.42, hemi);
+    var base = in.color.rgb;
+    if ((in.flags & 2u) != 0u) {
+        base = mix(base, g.sel_color.rgb, g.params.w);
+    } else if ((in.flags & 4u) != 0u) {
+        base = mix(base, g.sel_color.rgb, 0.25);
+    }
+    // Soft rim to separate silhouettes from the background.
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.08;
+    let c = base * (ambient + 0.68 * diff) + vec3<f32>(spec + rim);
+    return vec4<f32>(c, in.color.a);
+}
+
+@fragment
+fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+// ---------------------------------------------------------------------------
+
+struct LineIn {
+    @location(0) pos: vec3<f32>,
+    @location(3) id: u32,
+};
+
+struct LineOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) flags: u32,
+};
+
+@vertex
+fn vs_line(v: LineIn, i: Inst) -> LineOut {
+    var o: LineOut;
+    let id = v.id + i.id;
+    let f = flag_of(id);
+    o.flags = f;
+    if ((f & 1u) != 0u) {
+        o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+    } else {
+        var c = g.view_proj * vec4<f32>(xform_point(i, v.pos), 1.0);
+        // Reversed-Z: nudge toward the camera so edges win over their faces.
+        c.z = c.z * g.params.y + 1e-7 * c.w;
+        o.clip = c;
+    }
+    return o;
+}
+
+@fragment
+fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
+    if ((in.flags & 2u) != 0u) {
+        return vec4<f32>(g.sel_color.rgb * 0.6, 1.0);
+    }
+    let d = g.params.z;
+    return vec4<f32>(d, d, d * 1.05, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Picking: object id (instance id + 1) into an R32Uint target.
+
+struct PickOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) id: u32,
+};
+
+@vertex
+fn vs_pick(v: MeshIn, i: Inst) -> PickOut {
+    var o: PickOut;
+    let id = v.id + i.id;
+    let f = flag_of(id);
+    o.id = id;
+    if ((f & 1u) != 0u) {
+        o.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+    } else {
+        o.clip = g.view_proj * vec4<f32>(xform_point(i, v.pos), 1.0);
+    }
+    return o;
+}
+
+@fragment
+fn fs_pick(in: PickOut) -> @location(0) u32 {
+    return in.id;
+}
+
+// ---------------------------------------------------------------------------
+// Background gradient (fullscreen triangle).
+
+struct BgOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) t: f32,
+};
+
+@vertex
+fn vs_bg(@builtin(vertex_index) vi: u32) -> BgOut {
+    var o: BgOut;
+    let x = f32((vi << 1u) & 2u);
+    let y = f32(vi & 2u);
+    o.clip = vec4<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
+    o.t = y;
+    return o;
+}
+
+@fragment
+fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
+    let t = clamp(in.t, 0.0, 1.0);
+    return mix(g.bg_bottom, g.bg_top, t * t * (3.0 - 2.0 * t));
+}

@@ -769,6 +769,25 @@ pub fn build_model(db: &Db) -> Model {
         items.dedup();
     }
 
+    // Representations attached only to a SHAPE_ASPECT / property definition
+    // ("properties for subshape") repeat geometry owned by a product: skip them.
+    let pd_linked: FxHashSet<u32> = pd_groups.values().flatten().copied().collect();
+    let placed: FxHashSet<u32> = placements.iter().map(|p| p.1).collect();
+    let mut aspect_only: FxHashSet<u32> = FxHashSet::default();
+    for (_, e) in db.iter() {
+        if let Ent::ShapeDefRep { def, rep } = e {
+            if !matches!(db.get(*def), Ent::ProductDefShape { .. }) {
+                if let Some(&ri) = rep_idx.get(rep) {
+                    let g = group_of[ri as usize];
+                    if !pd_linked.contains(&g) && !placed.contains(&g) {
+                        aspect_only.insert(g);
+                    }
+                }
+            }
+        }
+    }
+    group_items.retain(|g, _| !aspect_only.contains(g));
+
     // Global units: from the first context used by geometry (else any).
     let mut global_mm = None;
     let mut angle_scale = None;
@@ -923,7 +942,12 @@ pub fn build_model(db: &Db) -> Model {
 
 fn occurrence_name(nauo_name: &str, product: Option<&str>) -> String {
     let n = nauo_name.trim();
+    // Exporter boilerplate rather than an instance name.
+    let generic = ["next assembly relationship", "nauo", "none", "unknown"]
+        .iter()
+        .any(|g| n.eq_ignore_ascii_case(g));
     let meaningful = !n.is_empty()
+        && !generic
         && !n.starts_with("=>")
         && !n
             .chars()

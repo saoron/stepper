@@ -1,1 +1,879 @@
-fn main() {}
+//! Stepper — a fast STEP / Parasolid viewer for macOS.
+//!
+//! Architecture: winit window + wgpu (Metal) renderer + egui overlay.
+//! Frames are rendered only on demand (input, loading, UI animation), so an
+//! idle window costs nothing. Files load on a background thread that also
+//! builds the GPU buffers; the main thread only swaps them in.
+
+mod camera;
+#[cfg(target_os = "macos")]
+mod macos;
+mod render;
+mod ui;
+
+use camera::{Camera, View};
+use glam::{Vec2, Vec3};
+use render::{FLAG_HIDDEN, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use stepper_loader::Scene;
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window, WindowId};
+
+pub enum UserEvent {
+    Open(PathBuf),
+    /// The OS launched us without documents: no reason to hold the first frame.
+    LaunchedEmpty,
+    Loaded(Box<LoadOutcome>),
+}
+
+pub struct LoadOutcome {
+    pub path: PathBuf,
+    pub result: Result<(Scene, GpuModel), String>,
+    pub elapsed: Duration,
+}
+
+/// What the UI shows about the current document.
+pub struct Doc {
+    pub path: PathBuf,
+    pub scene: Scene,
+    pub load_time: Duration,
+    pub upload_ms: f64,
+    pub triangles: u64,
+    pub draw_calls: usize,
+    pub gpu_bytes: u64,
+}
+
+struct Drag {
+    button: MouseButton,
+    start: Vec2,
+    last: Vec2,
+    moved: bool,
+    pan: bool,
+    pivot: Vec3,
+}
+
+pub struct AppState {
+    window: Arc<Window>,
+    gpu: Gpu,
+    renderer: Renderer,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    pub cam: Camera,
+    pub style: Style,
+    pub doc: Option<Doc>,
+    pub flags: Vec<u32>,
+    flags_dirty: bool,
+    pub selected: Option<u32>,
+    pub loading: Option<(PathBuf, Instant)>,
+    pub error: Option<String>,
+    pub hover_file: bool,
+    pub ui: ui::UiState,
+    drag: Option<Drag>,
+    mouse: Vec2,
+    modifiers: winit::keyboard::ModifiersState,
+    last_click: Option<(Instant, Vec2)>,
+    zoom_anchor: Option<(Instant, Vec3)>,
+    pub frame_ms: f32,
+    last_frame: Instant,
+    next_repaint: Option<Instant>,
+    capture_frames: u32,
+    frames_drawn: u32,
+    bench_start: Option<Instant>,
+    bench_cpu: Duration,
+    pending_fit: bool,
+    /// At launch, hold the first frame briefly so a document delivered by the
+    /// OS can start loading before the (blocking) first drawable acquire.
+    startup_hold: Option<Instant>,
+}
+
+struct App {
+    state: Option<AppState>,
+    pending: Vec<PathBuf>,
+    launched_empty: bool,
+    want_window: bool,
+}
+
+impl AppState {
+    fn new(event_loop: &ActiveEventLoop) -> AppState {
+        let attrs = Window::default_attributes()
+            .with_title("Stepper")
+            .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(480.0, 320.0));
+        let trace = std::env::var_os("STEPPER_TRACE").is_some();
+        let t = |what: &str| {
+            if trace {
+                eprintln!(
+                    "{:>7.1} ms  {what}",
+                    START
+                        .get()
+                        .map(|t| t.elapsed().as_secs_f64() * 1000.0)
+                        .unwrap_or(0.0)
+                );
+            }
+        };
+        let window = Arc::new(event_loop.create_window(attrs).expect("window"));
+        t("window created");
+        let gpu = Gpu::new(window.clone());
+        DEVICE.publish(gpu.device.clone());
+        t("gpu device ready");
+        let renderer = Renderer::new(&gpu);
+        t("pipelines ready");
+        let egui_ctx = egui::Context::default();
+        ui::setup_style(&egui_ctx);
+        t("egui ready");
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(gpu.device.limits().max_texture_dimension_2d as usize),
+        );
+        let mut cam = Camera::default();
+        let size = window.inner_size();
+        cam.aspect = size.width.max(1) as f32 / size.height.max(1) as f32;
+        AppState {
+            window,
+            gpu,
+            renderer,
+            egui_ctx,
+            egui_state,
+            cam,
+            style: Style::default(),
+            doc: None,
+            flags: vec![0],
+            flags_dirty: true,
+            selected: None,
+            loading: None,
+            error: None,
+            hover_file: false,
+            ui: ui::UiState::default(),
+            drag: None,
+            mouse: Vec2::ZERO,
+            modifiers: Default::default(),
+            last_click: None,
+            zoom_anchor: None,
+            frame_ms: 0.0,
+            last_frame: Instant::now(),
+            next_repaint: None,
+            capture_frames: 0,
+            frames_drawn: 0,
+            bench_start: None,
+            bench_cpu: Duration::ZERO,
+            pending_fit: false,
+            startup_hold: None,
+        }
+    }
+
+    pub fn open(&mut self, path: PathBuf) {
+        start_load(path.clone());
+        self.loading_started(path);
+    }
+
+    fn loading_started(&mut self, path: PathBuf) {
+        self.error = None;
+        self.loading = Some((path.clone(), Instant::now()));
+        self.window.set_title(&format!(
+            "Stepper — {}",
+            path.file_name()
+                .map(|f| f.to_string_lossy())
+                .unwrap_or_default()
+        ));
+        self.window.request_redraw();
+    }
+
+    pub fn open_dialog(&mut self) {
+        let file = rfd::FileDialog::new()
+            .set_title("Open CAD file")
+            .add_filter(
+                "CAD (STEP, Parasolid)",
+                &["step", "stp", "STEP", "STP", "x_t", "X_T", "xmt_txt"],
+            )
+            .add_filter("All files", &["*"])
+            .pick_file();
+        if let Some(f) = file {
+            self.open(f);
+        }
+    }
+
+    fn loaded(&mut self, out: LoadOutcome) {
+        self.loading = None;
+        match out.result {
+            Ok((scene, model)) => {
+                let n = model.id_count as usize;
+                self.flags = vec![0; n];
+                self.flags_dirty = true;
+                self.selected = None;
+                self.ui.expanded.clear();
+                self.ui.filter.clear();
+                self.ui.scroll_to = None;
+                if let Some(r) = scene.roots.first() {
+                    self.ui.expanded.insert(*r);
+                }
+                let doc = Doc {
+                    path: out.path,
+                    load_time: out.elapsed,
+                    upload_ms: model.upload_ms,
+                    triangles: model.triangles,
+                    draw_calls: model.draw_calls(),
+                    gpu_bytes: model.gpu_bytes,
+                    scene,
+                };
+                self.renderer.model = Some(model);
+                self.doc = Some(doc);
+                self.cam.set_view(View::Iso);
+                // Fit after the next UI pass, once panel sizes are known.
+                self.pending_fit = true;
+            }
+            Err(e) => {
+                self.error = Some(format!("{}: {e}", out.path.display()));
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    pub fn fit(&mut self) {
+        if let Some((lo, hi)) = self.doc.as_ref().and_then(|d| d.scene.bounds) {
+            // Visible part of the window (not under panels), with a margin, in NDC.
+            let (w, h) = (self.gpu.config.width as f32, self.gpu.config.height as f32);
+            let ppp = self.egui_ctx.pixels_per_point();
+            let rect = self.ui.central.unwrap_or(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w / ppp, h / ppp),
+            ));
+            let m = 0.06 * rect.width().min(rect.height());
+            let rect = rect.shrink(m);
+            let nx = |x: f32| 2.0 * x * ppp / w - 1.0;
+            let ny = |y: f32| 1.0 - 2.0 * y * ppp / h;
+            let area = [
+                nx(rect.min.x),
+                ny(rect.max.y),
+                nx(rect.max.x),
+                ny(rect.min.y),
+            ];
+            self.cam
+                .fit(Vec3::from_array(lo), Vec3::from_array(hi), area);
+        }
+        self.window.request_redraw();
+    }
+
+    pub fn set_view(&mut self, v: View) {
+        self.cam.set_view(v);
+        self.fit();
+    }
+
+    /// Instances under a scene node (recursively).
+    pub fn node_instances(&self, node: u32, out: &mut Vec<u32>) {
+        let Some(doc) = &self.doc else { return };
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            let sn = &doc.scene.nodes[n as usize];
+            out.extend_from_slice(&sn.instances);
+            stack.extend_from_slice(&sn.children);
+        }
+    }
+
+    pub fn select(&mut self, node: Option<u32>) {
+        for f in &mut self.flags {
+            *f &= !FLAG_SELECTED;
+        }
+        self.selected = node;
+        if let Some(n) = node {
+            let mut v = Vec::new();
+            self.node_instances(n, &mut v);
+            for i in v {
+                if let Some(f) = self.flags.get_mut(i as usize + 1) {
+                    *f |= FLAG_SELECTED;
+                }
+            }
+            // Reveal in tree.
+            if let Some(doc) = &self.doc {
+                let mut p = doc.scene.nodes[n as usize].parent;
+                while let Some(x) = p {
+                    self.ui.expanded.insert(x);
+                    p = doc.scene.nodes[x as usize].parent;
+                }
+                self.ui.scroll_to = Some(n);
+            }
+        }
+        self.flags_dirty = true;
+        self.window.request_redraw();
+    }
+
+    pub fn set_hidden(&mut self, node: u32, hidden: bool) {
+        let mut v = Vec::new();
+        self.node_instances(node, &mut v);
+        for i in v {
+            if let Some(f) = self.flags.get_mut(i as usize + 1) {
+                if hidden {
+                    *f |= FLAG_HIDDEN;
+                } else {
+                    *f &= !FLAG_HIDDEN;
+                }
+            }
+        }
+        self.flags_dirty = true;
+        self.window.request_redraw();
+    }
+
+    pub fn is_hidden(&self, node: u32) -> bool {
+        let mut v = Vec::new();
+        self.node_instances(node, &mut v);
+        !v.is_empty()
+            && v.iter().all(|&i| {
+                self.flags
+                    .get(i as usize + 1)
+                    .is_some_and(|f| f & FLAG_HIDDEN != 0)
+            })
+    }
+
+    pub fn show_all(&mut self) {
+        for f in &mut self.flags {
+            *f &= !FLAG_HIDDEN;
+        }
+        self.flags_dirty = true;
+        self.window.request_redraw();
+    }
+
+    fn viewport(&self) -> Vec2 {
+        Vec2::new(self.gpu.config.width as f32, self.gpu.config.height as f32)
+    }
+
+    fn ndc(&self, px: Vec2) -> Vec2 {
+        let v = self.viewport();
+        Vec2::new(2.0 * px.x / v.x - 1.0, 1.0 - 2.0 * px.y / v.y)
+    }
+
+    fn pick(&mut self, px: Vec2) -> Option<(u32, Vec3)> {
+        let vp = self.viewport();
+        self.renderer.pick(&self.gpu, &self.cam, px, vp)
+    }
+
+    /// World point under the cursor, or on the target plane if nothing is there.
+    fn anchor_at(&mut self, px: Vec2) -> Vec3 {
+        if let Some((_, p)) = self.pick(px) {
+            return p;
+        }
+        self.cam.point_on_target_plane(self.ndc(px))
+    }
+
+    fn zoom(&mut self, factor: f32) {
+        let now = Instant::now();
+        let anchor = match self.zoom_anchor {
+            Some((t, p)) if now - t < Duration::from_millis(250) => p,
+            _ => self.anchor_at(self.mouse),
+        };
+        self.zoom_anchor = Some((now, anchor));
+        self.cam.zoom_at(factor, anchor);
+        self.window.request_redraw();
+    }
+
+    fn on_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
+        let cmd = self.modifiers.super_key() || self.modifiers.control_key();
+        match key {
+            Key::Character(c) => match c.as_str() {
+                "o" | "O" if cmd => self.open_dialog(),
+                "w" | "W" | "q" | "Q" if cmd => event_loop.exit(),
+                "f" | "F" => self.fit(),
+                "e" | "E" => {
+                    self.style.edges = !self.style.edges;
+                    self.window.request_redraw();
+                }
+                "p" | "P" => {
+                    self.cam.ortho = !self.cam.ortho;
+                    self.window.request_redraw();
+                }
+                "h" | "H" if self.modifiers.shift_key() => self.show_all(),
+                "h" | "H" => {
+                    if let Some(n) = self.selected {
+                        self.set_hidden(n, true);
+                        self.select(None);
+                    }
+                }
+                s => {
+                    if let Some((v, _, _)) = View::ALL.iter().find(|(_, _, k)| *k == s) {
+                        self.set_view(*v);
+                    }
+                }
+            },
+            Key::Named(NamedKey::Escape) => self.select(None),
+            Key::Named(NamedKey::Space) => self.fit(),
+            _ => {}
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let egui_resp = self.egui_state.on_window_event(&self.window, &event);
+        if egui_resp.repaint {
+            self.window.request_redraw();
+        }
+        let ui_wants_pointer =
+            self.egui_ctx.egui_wants_pointer_input() || self.egui_ctx.is_pointer_over_egui();
+        let ui_wants_keys = self.egui_ctx.egui_wants_keyboard_input();
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(s) => {
+                self.gpu.resize(s.width, s.height);
+                self.cam.aspect = s.width.max(1) as f32 / s.height.max(1) as f32;
+                self.window.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => self.window.request_redraw(),
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
+            WindowEvent::DroppedFile(p) => {
+                self.hover_file = false;
+                self.open(p);
+            }
+            WindowEvent::HoveredFile(_) => {
+                self.hover_file = true;
+                self.window.request_redraw();
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.hover_file = false;
+                self.window.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed && !ui_wants_keys {
+                    self.on_key(&event.logical_key, event_loop);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let p = Vec2::new(position.x as f32, position.y as f32);
+                let delta = p - self.mouse;
+                self.mouse = p;
+                if let Some(d) = &mut self.drag {
+                    d.last = p;
+                    if (p - d.start).length() > 3.0 {
+                        d.moved = true;
+                    }
+                    let vh = self.gpu.config.height as f32;
+                    if d.pan {
+                        self.cam.pan(delta, vh);
+                    } else {
+                        let pivot = d.pivot;
+                        self.cam.orbit(delta, vh, pivot);
+                    }
+                    self.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => match state {
+                ElementState::Pressed if !ui_wants_pointer => {
+                    let pan = button != MouseButton::Left
+                        || self.modifiers.shift_key()
+                        || self.modifiers.super_key();
+                    let pivot = if pan {
+                        self.cam.target
+                    } else {
+                        self.pick(self.mouse)
+                            .map(|h| h.1)
+                            .unwrap_or(self.cam.target)
+                    };
+                    self.drag = Some(Drag {
+                        button,
+                        start: self.mouse,
+                        last: self.mouse,
+                        moved: false,
+                        pan,
+                        pivot,
+                    });
+                }
+                ElementState::Released => {
+                    if let Some(d) = self.drag.take() {
+                        if !d.moved && d.button == MouseButton::Left {
+                            self.click(d.last);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            WindowEvent::MouseWheel { delta, phase, .. } if !ui_wants_pointer => {
+                match delta {
+                    MouseScrollDelta::LineDelta(_, y) => self.zoom(0.88f32.powf(y)),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        // Trackpad: two-finger drag orbits; with shift it pans; with cmd it zooms.
+                        let d = Vec2::new(p.x as f32, p.y as f32);
+                        if phase == TouchPhase::Started {
+                            self.zoom_anchor = None;
+                        }
+                        let vh = self.gpu.config.height as f32;
+                        if self.modifiers.super_key() || self.modifiers.control_key() {
+                            self.zoom((1.0 - d.y * 0.004).clamp(0.5, 2.0));
+                        } else if self.modifiers.shift_key() {
+                            self.cam.pan(-d, vh);
+                        } else {
+                            let pivot = self.cam.target;
+                            self.cam.orbit(-d, vh, pivot);
+                        }
+                        self.window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::PinchGesture { delta, phase, .. } if !ui_wants_pointer => {
+                if phase == TouchPhase::Started {
+                    self.zoom_anchor = None;
+                }
+                self.zoom((1.0 - delta as f32).clamp(0.5, 2.0));
+            }
+            WindowEvent::RotationGesture { delta, .. } if !ui_wants_pointer => {
+                let pivot = self.cam.target;
+                self.cam.roll(delta.to_radians(), pivot);
+                self.window.request_redraw();
+            }
+            WindowEvent::DoubleTapGesture { .. } if !ui_wants_pointer => self.fit(),
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, px: Vec2) {
+        let now = Instant::now();
+        if let Some((t, p)) = self.last_click {
+            if now - t < Duration::from_millis(350) && (p - px).length() < 6.0 {
+                self.last_click = None;
+                self.fit();
+                return;
+            }
+        }
+        self.last_click = Some((now, px));
+        let hit = self.pick(px);
+        let node = hit.and_then(|(id, _)| {
+            self.doc
+                .as_ref()
+                .and_then(|d| d.scene.instances.get(id as usize - 1))
+                .map(|i| i.node)
+        });
+        if node.is_some() && node == self.selected {
+            self.select(None);
+        } else {
+            self.select(node);
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(until) = self.startup_hold {
+            if Instant::now() < until && self.doc.is_none() {
+                self.next_repaint = Some(until);
+                return;
+            }
+            self.startup_hold = None;
+        }
+        if self.frames_drawn < 2 {
+            trace(&format!("frame {} begin", self.frames_drawn));
+        }
+        let now = Instant::now();
+        self.frame_ms = (now - self.last_frame).as_secs_f32() * 1000.0;
+        self.last_frame = now;
+        let raw = self.egui_state.take_egui_input(&self.window);
+        let ctx = self.egui_ctx.clone();
+        let mut actions = Vec::new();
+        let out = ctx.run_ui(raw, |ui| ui::draw(ui, self, &mut actions));
+        self.egui_state
+            .handle_platform_output(&self.window, out.platform_output);
+        for a in actions {
+            self.apply(a, event_loop);
+        }
+        if std::mem::take(&mut self.pending_fit) {
+            self.fit();
+        }
+        if self.flags_dirty {
+            self.renderer.set_flags(&self.gpu, &self.flags);
+            self.flags_dirty = false;
+        }
+        let prims = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
+        // Debug/CI aids:
+        //   STEPPER_CAPTURE=out.png  render the loaded model, save a PNG, exit.
+        //   STEPPER_BENCH=N          orbit for N frames without vsync, print fps, exit.
+        let ready = self.doc.is_some() || self.error.is_some();
+        let capture = std::env::var_os("STEPPER_CAPTURE")
+            .map(PathBuf::from)
+            .filter(|_| ready);
+        let bench: Option<u32> = std::env::var("STEPPER_BENCH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|_| ready);
+        if ready && self.capture_frames == 0 {
+            eprintln!(
+                "first model frame {:.0} ms after launch",
+                START
+                    .get()
+                    .map(|t| t.elapsed().as_secs_f64() * 1000.0)
+                    .unwrap_or(0.0)
+            );
+        }
+        if capture.is_some() || bench.is_some() {
+            self.capture_frames += 1;
+        }
+        // STEPPER_CLICK=fx,fy (window fractions) simulates a click before the capture.
+        if capture.is_some() && self.capture_frames == 2 {
+            if let Some((fx, fy)) = std::env::var("STEPPER_CLICK").ok().and_then(|v| {
+                let (a, b) = v.split_once(',')?;
+                Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+            }) {
+                let px = Vec2::new(fx, fy) * self.viewport();
+                self.click(px);
+                eprintln!(
+                    "click at {px:?} selected {:?}",
+                    self.selected.and_then(|n| self
+                        .doc
+                        .as_ref()
+                        .map(|d| d.scene.nodes[n as usize].name.clone()))
+                );
+            }
+        }
+        let shoot = capture.as_deref().filter(|_| self.capture_frames >= 4);
+        let t_frame = Instant::now();
+        self.frames_drawn += 1;
+        self.renderer.render(
+            &mut self.gpu,
+            &self.cam,
+            &self.style,
+            &prims,
+            &out.textures_delta,
+            out.pixels_per_point,
+            shoot,
+        );
+        if let Some(n) = bench {
+            let k = self.capture_frames;
+            if k == 4 {
+                self.bench_start = Some(Instant::now());
+                self.bench_cpu = Duration::ZERO;
+            } else if k > 4 {
+                self.bench_cpu += t_frame.elapsed();
+            }
+            if k >= 4 + n {
+                let wall = self.bench_start.map(|t| t.elapsed()).unwrap_or_default();
+                let m = self.renderer.model.as_ref();
+                eprintln!(
+                    "bench: {n} frames {}x{} | {:.1} fps | {:.2} ms/frame wall | {:.2} ms/frame CPU submit | {} tris, {} draws",
+                    self.gpu.config.width,
+                    self.gpu.config.height,
+                    n as f64 / wall.as_secs_f64(),
+                    wall.as_secs_f64() * 1000.0 / n as f64,
+                    self.bench_cpu.as_secs_f64() * 1000.0 / n as f64,
+                    m.map(|m| m.triangles).unwrap_or(0),
+                    m.map(|m| m.draw_calls()).unwrap_or(0)
+                );
+                event_loop.exit();
+                return;
+            }
+            let vh = self.gpu.config.height as f32;
+            let pivot = self.cam.target;
+            self.cam.orbit(Vec2::new(6.0, 1.5), vh, pivot);
+            self.window.request_redraw();
+            return;
+        }
+        if shoot.is_some() {
+            event_loop.exit();
+            return;
+        }
+        if capture.is_some() {
+            self.window.request_redraw();
+        }
+        // egui animations / spinners.
+        let delay = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay)
+            .unwrap_or(Duration::MAX);
+        self.next_repaint = None;
+        if delay.is_zero() {
+            self.window.request_redraw();
+        } else if self.loading.is_some() {
+            // Keep the progress line ticking without spinning the GPU.
+            self.next_repaint = Some(Instant::now() + Duration::from_millis(100));
+        } else if delay < Duration::from_secs(10) {
+            self.next_repaint = Some(Instant::now() + delay);
+        }
+        let _ = event_loop;
+    }
+
+    fn apply(&mut self, a: ui::Action, event_loop: &ActiveEventLoop) {
+        match a {
+            ui::Action::Open => self.open_dialog(),
+            ui::Action::Fit => self.fit(),
+            ui::Action::View(v) => self.set_view(v),
+            ui::Action::Select(n) => self.select(n),
+            ui::Action::Hide(n, h) => self.set_hidden(n, h),
+            ui::Action::ShowAll => self.show_all(),
+            ui::Action::Quit => event_loop.exit(),
+            ui::Action::Redraw => self.window.request_redraw(),
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+        // The window is created in about_to_wait instead: AppKit dispatches a
+        // queued "open document" Apple Event first, so the file starts parsing
+        // while the window and GPU are being set up.
+        trace("resumed");
+        self.want_window = true;
+    }
+
+    fn user_event(&mut self, _el: &ActiveEventLoop, event: UserEvent) {
+        match (event, self.state.as_mut()) {
+            (UserEvent::Open(p), Some(s)) => s.open(p),
+            (UserEvent::Open(p), None) => {
+                trace("open event (before window)");
+                start_load(p.clone());
+                self.pending.push(p);
+            }
+            (UserEvent::Loaded(o), Some(s)) => {
+                trace("loaded event");
+                s.startup_hold = None;
+                s.loaded(*o)
+            }
+            (UserEvent::LaunchedEmpty, Some(s)) => {
+                if s.startup_hold.take().is_some() {
+                    s.window.request_redraw();
+                }
+            }
+            (UserEvent::LaunchedEmpty, None) => self.launched_empty = true,
+            _ => {}
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(s) = self.state.as_mut() {
+            s.window_event(event_loop, event);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.want_window && self.state.is_none() {
+            self.want_window = false;
+            let mut s = AppState::new(event_loop);
+            if self.pending.is_empty() && cfg!(target_os = "macos") && !self.launched_empty {
+                // No document yet: give a late one a moment before the first frame.
+                s.startup_hold = Some(Instant::now() + Duration::from_millis(100));
+            }
+            // Loads already running (argv or Apple Event before the window existed).
+            for p in self.pending.drain(..) {
+                s.loading_started(p);
+            }
+            self.state = Some(s);
+        }
+        let Some(s) = self.state.as_mut() else { return };
+        match s.next_repaint {
+            Some(t) if t <= Instant::now() => {
+                s.next_repaint = None;
+                s.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+}
+
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// A value published once by the main thread and awaited by loader threads.
+struct Slot<T>(std::sync::Mutex<Option<T>>, std::sync::Condvar);
+
+impl<T: Clone> Slot<T> {
+    const fn new() -> Self {
+        Slot(std::sync::Mutex::new(None), std::sync::Condvar::new())
+    }
+    fn publish(&self, v: T) {
+        *self.0.lock().unwrap() = Some(v);
+        self.1.notify_all();
+    }
+    fn wait(&self) -> T {
+        let mut g = self.0.lock().unwrap();
+        loop {
+            if let Some(v) = g.as_ref() {
+                return v.clone();
+            }
+            g = self.1.wait(g).unwrap();
+        }
+    }
+}
+
+/// Files given at launch start loading before AppKit, the window and the GPU
+/// exist; the loader only waits for the device (upload) and the event-loop
+/// proxy (delivery).
+static DEVICE: Slot<wgpu::Device> = Slot::new();
+static PROXY: Slot<EventLoopProxy<UserEvent>> = Slot::new();
+
+pub fn trace(what: &str) {
+    if std::env::var_os("STEPPER_TRACE").is_some() {
+        eprintln!(
+            "{:>7.1} ms  {what}",
+            START
+                .get()
+                .map(|t| t.elapsed().as_secs_f64() * 1000.0)
+                .unwrap_or(0.0)
+        );
+    }
+}
+
+fn start_load(path: PathBuf) {
+    std::thread::Builder::new()
+        .name("loader".into())
+        .spawn(move || {
+            let t = Instant::now();
+            let opts = stepper_loader::stepper_kernel::TessOptions::default();
+            trace("load start");
+            let result = stepper_loader::load_path(&path, &opts).map(|mut scene| {
+                trace("scene ready");
+                let device = DEVICE.wait();
+                trace("device acquired");
+                let model = GpuModel::build(&device, &scene);
+                trace("gpu model built");
+                // CPU copies are no longer needed once uploaded.
+                let meshes = std::mem::take(&mut scene.meshes);
+                std::thread::spawn(move || drop(meshes));
+                (scene, model)
+            });
+            let _ = PROXY
+                .wait()
+                .send_event(UserEvent::Loaded(Box::new(LoadOutcome {
+                    path,
+                    result,
+                    elapsed: t.elapsed(),
+                })));
+        })
+        .expect("spawn loader");
+}
+
+fn main() {
+    START.get_or_init(Instant::now);
+    // Start reading immediately: parsing overlaps AppKit, window and GPU startup.
+    let pending: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .filter(|a| !a.to_string_lossy().starts_with("-psn"))
+        .map(PathBuf::from)
+        .last()
+        .into_iter()
+        .collect();
+    for p in &pending {
+        start_load(p.clone());
+    }
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .expect("event loop");
+    let proxy = event_loop.create_proxy();
+    PROXY.publish(proxy.clone());
+    #[cfg(target_os = "macos")]
+    {
+        let p = proxy.clone();
+        macos::install_open_handler(move |e| {
+            let _ = p.send_event(match e {
+                macos::MacEvent::Open(path) => UserEvent::Open(path),
+                macos::MacEvent::LaunchedEmpty => UserEvent::LaunchedEmpty,
+            });
+        });
+    }
+    let mut app = App {
+        state: None,
+        pending,
+        launched_empty: false,
+        want_window: false,
+    };
+    event_loop.run_app(&mut app).expect("run");
+}
