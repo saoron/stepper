@@ -96,6 +96,8 @@ struct App {
     pending: Vec<PathBuf>,
     launched_empty: bool,
     want_window: bool,
+    /// Results that arrived before the window existed (e.g. fast failures).
+    early: Vec<LoadOutcome>,
 }
 
 impl AppState {
@@ -231,7 +233,20 @@ impl AppState {
                 self.pending_fit = true;
             }
             Err(e) => {
-                self.error = Some(format!("{}: {e}", out.path.display()));
+                let name = out
+                    .path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                // Readers sometimes prefix the full path; the dialog names the file already.
+                let msg = e
+                    .strip_prefix(&format!("{}: ", out.path.display()))
+                    .unwrap_or(&e)
+                    .to_string();
+                self.error = Some(format!("“{name}” — {msg}"));
+                if self.doc.is_none() {
+                    self.window.set_title("Stepper");
+                }
             }
         }
         self.window.request_redraw();
@@ -733,7 +748,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             (UserEvent::LaunchedEmpty, None) => self.launched_empty = true,
-            _ => {}
+            (UserEvent::Loaded(o), None) => self.early.push(*o),
         }
     }
 
@@ -754,6 +769,9 @@ impl ApplicationHandler<UserEvent> for App {
             // Loads already running (argv or Apple Event before the window existed).
             for p in self.pending.drain(..) {
                 s.loading_started(p);
+            }
+            for o in self.early.drain(..) {
+                s.loaded(o);
             }
             self.state = Some(s);
         }
@@ -874,6 +892,7 @@ fn main() {
         pending,
         launched_empty: false,
         want_window: false,
+        early: Vec::new(),
     };
     event_loop.run_app(&mut app).expect("run");
 }
