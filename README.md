@@ -8,7 +8,7 @@ A very fast 3D viewer for macOS and Windows: open or drop a **STEP** (`.step`, `
 
 Downloads are on the [Releases](https://github.com/saoron/stepper/releases) page.
 
-**macOS** (12 or later, Apple silicon or Intel): open `Stepper-<version>-macOS.dmg` and drag Stepper to Applications. The app is not notarized yet, so macOS blocks it the first time. To open it, try it once, then go to System Settings › Privacy & Security and click **Open Anyway**. Alternatively, run `xattr -dr com.apple.quarantine /Applications/Stepper.app`.
+**macOS** (12 or later, Apple silicon or Intel): open `Stepper-<version>-macOS.dmg` and drag Stepper to Applications. From 0.2.0 the app is signed with a Developer ID and notarized by Apple, so it opens without warnings.
 
 **Windows** (10 or 11, 64-bit): unzip `Stepper-<version>-Windows-x64.zip` and run `Stepper.exe`. It is a single file with nothing to install. The exe is not code-signed yet, so SmartScreen may warn the first time: click **More info › Run anyway**. To open models by double-clicking them, right-click a `.step` file, choose **Open with › Choose another app**, browse to `Stepper.exe` and tick **Always**.
 

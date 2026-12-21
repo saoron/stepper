@@ -1,3 +1,12 @@
+<!-- Notes for the GitHub release; the workflow fills in {version}.
+     Update "What's new" for each release. -->
+
+## What's new
+
+- **Windows.** Stepper now runs on Windows 10 and 11 (64-bit) as a single `Stepper.exe`. It renders with DirectX 12 and needs nothing else installed.
+- **Signed and notarized on macOS.** The app is signed with a Developer ID and notarized by Apple, so it opens without the Gatekeeper workaround 0.1.0 needed.
+- Ctrl+Y redoes on Windows, alongside Ctrl+Shift+Z. Tooltips and menus show shortcuts in each platform's notation.
+
 ## Install
 
 **macOS** (12 or later, Apple silicon or Intel): download **Stepper-{version}-macOS.dmg**, open it and drag Stepper to Applications. The app is signed with a Developer ID and notarized by Apple, so it opens without warnings.
