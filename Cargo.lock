@@ -2804,7 +2804,10 @@ dependencies = [
 name = "stepper-xt"
 version = "0.1.0"
 dependencies = [
+ "glam",
+ "memchr",
  "rayon",
+ "rustc-hash 2.1.5",
  "stepper-kernel",
 ]
 

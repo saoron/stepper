@@ -1,0 +1,77 @@
+# Layout differences of later Parasolid schemas versus 13006 (used for two-group schema keys).
+## vs 28101
+  CHANGED 10 ASSEMBLY: highest_node_id:d attributes_features:p->1019 attribute_chains:p->70 list:p->70 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 key:p->102 res_size:f res_linear:f ref_instance:p->11 next:p->10 previous:p->10 state:u owner:p->101 type:u sub_instance:p->11
+  CHANGED 12 BODY: highest_node_id:d attributes_features:p->1019 attribute_chains:p->70 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 key:p->102 res_size:f res_linear:f ref_instance:p->11 next:p->12 previous:p->12 state:u owner:p->1040 body_type:u nom_geom_state:u shell:p->13 boundary_surface:p->1006 boundary_curve:p->1008 boundary_point:p->29 boundary_mesh:p->1006 boundary_polyline:p->1008 region:p->19 edge:p->16 vertex:p->18 index_map_offset:d index_map:p->82 node_id_index_map:p->82 schema_embedding_map:p->82 child:p->12 lowest_node_id:d
+  CHANGED 19 REGION: node_id:d attributes_features:p->1019 body:p->12 next:p->19 previous:p->19 shell:p->13 type:c owner:p->12
+  CHANGED 41 LIMIT: type:c term_use:c hvec:h[]
+  CHANGED 70 LIST: node_id:d list_type:u notransmit:l owner:p->1013 next:p->70 previous:p->70 list_length:d block_length:d finger_index:d finger_block:p->1012 list_block:p->1012
+  CHANGED 74 POINTER_LIS_BLOCK: n_entries:d index_map_offset:d next_block:p->74 entries:p[]->1001
+  CHANGED 101 WORLD: assembly:p->10 attribute:p->81 body:p->12 transform:p->100 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 alive:l attrib_def:p->80 attdef_list:p->74 highest_id:d current_id:d index_map_offset:d index_map:p->82 schema_embedding_map:p->82
+  NEW 118 OBSOLETE_MESH: node_id:d attributes_features:p->1019 owner:p->1007 next:p->1006 previous:p->1006 geometric_owner:p->141 sense:c frustrum:d key:p->102 ukey:p->1041 file_format:d index_in_file:d transform:p->100 attr:p->81 pff_imesh:p->188 psm_imesh:p->189
+  NEW 119 OBSOLETE_POLYLINE: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c data:p->185 attr:p->81
+  NEW 176 PART_XMT_BLOCK: n_entries:d index_map_offset:d index_map:p->82 schema_embedding_map:p->82 entries:p[]->1005
+  NEW 177 BYTE_VALUES: values:u[]
+  NEW 185 POLYLINE_DATA: n_pvecs:d closed:l base_parm:f pvec:p->85
+  NEW 189 PSM_MESH: precision:u owner:p->201 position_pool:p->193 normal_pool:p->193 position_indices:p->191 normal_type:u normal_indices:p->191 combs:p[]->1042
+  NEW 190 INTEGER_TOOTH: values:d[]
+  NEW 191 INTEGER_COMB: encoding:u n_integers:d n_max_integers:d n_bits_per_integer:d shift:d teeth:p[]->190
+  NEW 192 VECTOR_TOOTH: values:f[]
+  NEW 193 VECTOR_COMB: encoding:u n_vectors:d n_max_vectors:d shift:d teeth:p[]->192
+  NEW 200 POLYLINE: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c data:p->185
+  NEW 201 MESH: node_id:d attributes_features:p->1019 owner:p->1007 next:p->1006 previous:p->1006 geometric_owner:p->141 sense:c mesh_box:b transform:p->100 rcv_key:p->1041 rcv_index:d psm_imesh:p->189 pff_imesh:p->188
+## vs 30000
+  CHANGED 10 ASSEMBLY: highest_node_id:d attributes_features:p->1019 attribute_chains:p->70 list:p->70 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 key:p->102 res_size:f res_linear:f ref_instance:p->11 next:p->10 previous:p->10 state:u owner:p->101 type:u sub_instance:p->11
+  CHANGED 12 BODY: highest_node_id:d attributes_features:p->1019 attribute_chains:p->70 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 key:p->102 res_size:f res_linear:f ref_instance:p->11 next:p->12 previous:p->12 state:u owner:p->1040 body_type:u nom_geom_state:u shell:p->13 boundary_surface:p->1006 boundary_curve:p->1008 boundary_point:p->29 boundary_mesh:p->1006 boundary_polyline:p->1008 region:p->19 edge:p->16 vertex:p->18 index_map_offset:d index_map:p->82 node_id_index_map:p->82 schema_embedding_map:p->82 child:p->12 lowest_node_id:d
+  CHANGED 19 REGION: node_id:d attributes_features:p->1019 body:p->12 next:p->19 previous:p->19 shell:p->13 type:c owner:p->12
+  CHANGED 38 INTERSECTION: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c surface:p[2]->1006 chart:p->40 start:p->41 end:p->41 intersection_data:p->204
+  CHANGED 41 LIMIT: type:c term_use:c hvec:h[]
+  CHANGED 70 LIST: node_id:d list_type:u notransmit:l owner:p->1013 next:p->70 previous:p->70 list_length:d block_length:d finger_index:d finger_block:p->1012 list_block:p->1012
+  CHANGED 74 POINTER_LIS_BLOCK: n_entries:d index_map_offset:d next_block:p->74 entries:p[]->1001
+  CHANGED 101 WORLD: assembly:p->10 attribute:p->81 body:p->12 transform:p->100 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 alive:l attrib_def:p->80 attdef_list:p->74 highest_id:d current_id:d index_map_offset:d index_map:p->82 schema_embedding_map:p->82
+  NEW 118 OBSOLETE_MESH: node_id:d attributes_features:p->1019 owner:p->1007 next:p->1006 previous:p->1006 geometric_owner:p->141 sense:c frustrum:d key:p->102 ukey:p->1041 file_format:d index_in_file:d transform:p->100 attr:p->81 pff_imesh:p->188 psm_imesh:p->189
+  NEW 119 OBSOLETE_POLYLINE: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c data:p->185 attr:p->81
+  NEW 176 PART_XMT_BLOCK: n_entries:d index_map_offset:d index_map:p->82 schema_embedding_map:p->82 entries:p[]->1005
+  NEW 177 BYTE_VALUES: values:u[]
+  NEW 185 POLYLINE_DATA: n_pvecs:d closed:l base_parm:f pvec:p->85
+  NEW 189 PSM_MESH: precision:u owner:p->201 position_pool:p->193 normal_pool:p->193 position_indices:p->191 normal_type:u normal_indices:p->191 combs:p[]->1042
+  NEW 190 INTEGER_TOOTH: values:d[]
+  NEW 191 INTEGER_COMB: encoding:u n_integers:d n_max_integers:d n_bits_per_integer:d shift:d teeth:p[]->190
+  NEW 192 VECTOR_TOOTH: values:f[]
+  NEW 193 VECTOR_COMB: encoding:u n_vectors:d n_max_vectors:d shift:d teeth:p[]->192
+  NEW 200 POLYLINE: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c data:p->185
+  NEW 201 MESH: node_id:d attributes_features:p->1019 owner:p->1007 next:p->1006 previous:p->1006 geometric_owner:p->141 sense:c mesh_box:b transform:p->100 rcv_key:p->1041 rcv_index:d psm_imesh:p->189 pff_imesh:p->188
+  NEW 204 INTERSECTION_DATA: uv_type:u values:f[]
+## vs 32001
+  CHANGED 10 ASSEMBLY: highest_node_id:d attributes_features:p->1019 attribute_chains:p->70 list:p->70 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 key:p->102 res_size:f res_linear:f ref_instance:p->11 next:p->10 previous:p->10 state:u owner:p->101 type:u sub_instance:p->11 mesh_offset_data:p->206
+  CHANGED 12 BODY: highest_node_id:d attributes_features:p->1019 attribute_chains:p->70 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 key:p->102 res_size:f res_linear:f ref_instance:p->11 next:p->12 previous:p->12 state:u owner:p->1040 body_type:u nom_geom_state:u shell:p->13 boundary_surface:p->1006 boundary_curve:p->1008 boundary_point:p->29 boundary_mesh:p->1006 boundary_polyline:p->1008 region:p->19 edge:p->16 vertex:p->18 index_map_offset:d index_map:p->82 node_id_index_map:p->82 schema_embedding_map:p->82 child:p->12 lowest_node_id:d mesh_offset_data:p->206
+  CHANGED 19 REGION: node_id:d attributes_features:p->1019 body:p->12 next:p->19 previous:p->19 shell:p->13 type:c owner:p->12
+  CHANGED 38 INTERSECTION: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c surface:p[2]->1006 chart:p->40 start:p->41 end:p->41 intersection_data:p->204
+  CHANGED 41 LIMIT: type:c term_use:c hvec:h[]
+  CHANGED 70 LIST: node_id:d list_type:u notransmit:l owner:p->1013 next:p->70 previous:p->70 list_length:d block_length:d finger_index:d finger_block:p->1012 list_block:p->1012
+  CHANGED 74 POINTER_LIS_BLOCK: n_entries:d index_map_offset:d next_block:p->74 entries:p[]->1001
+  CHANGED 101 WORLD: assembly:p->10 attribute:p->81 body:p->12 transform:p->100 surface:p->1006 curve:p->1008 point:p->29 mesh:p->1006 polyline:p->1008 alive:l attrib_def:p->80 attdef_list:p->74 highest_id:d current_id:d index_map_offset:d index_map:p->82 schema_embedding_map:p->82 mesh_offset_data:p->206
+  NEW 118 OBSOLETE_MESH: node_id:d attributes_features:p->1019 owner:p->1007 next:p->1006 previous:p->1006 geometric_owner:p->141 sense:c frustrum:d key:p->102 ukey:p->1041 file_format:d index_in_file:d transform:p->100 attr:p->81 pff_imesh:p->188 psm_imesh:p->189
+  NEW 119 OBSOLETE_POLYLINE: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c data:p->185 attr:p->81
+  NEW 142 MESH_INTERSECTION: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c surface:p[2]->1006 chart:p->143 start_type:c end_type:c
+  NEW 143 MESH_CHART: base_parameter:f base_scale:f chart_count:d chordal_error:f angular_error:f pvecs:p->85 ts:p->83 us:p->83 vs:p->83 forward_normals:p->89 backward_tangent_sines:p->83 forward_tangent_sines:p->83 span:p->144
+  NEW 144 MESH_CHART_SPAN: span_count:d starts:p->82 ends:p->82 types:p->84
+  NEW 176 PART_XMT_BLOCK: n_entries:d index_map_offset:d index_map:p->82 schema_embedding_map:p->82 mesh_offset_data:p->206 entries:p[]->1005
+  NEW 177 BYTE_VALUES: values:u[]
+  NEW 185 POLYLINE_DATA: n_pvecs:d closed:l base_parm:f pvec:p->85
+  NEW 189 PSM_MESH: precision:u owner:p->201 position_pool:p->193 normal_pool:p->193 position_indices:p->191 normal_type:u normal_indices:p->191 combs:p[]->1042
+  NEW 190 INTEGER_TOOTH: values:d[]
+  NEW 191 INTEGER_COMB: encoding:u n_integers:d n_max_integers:d n_bits_per_integer:d shift:d teeth:p[]->190
+  NEW 192 VECTOR_TOOTH: values:f[]
+  NEW 193 VECTOR_COMB: encoding:u n_vectors:d n_max_vectors:d shift:d teeth:p[]->192
+  NEW 200 POLYLINE: node_id:d attributes_features:p->1019 owner:p->1010 next:p->1008 previous:p->1008 geometric_owner:p->141 sense:c data:p->185
+  NEW 201 MESH: node_id:d attributes_features:p->1019 owner:p->1007 next:p->1006 previous:p->1006 geometric_owner:p->141 sense:c mesh_box:b transform:p->100 rcv_key:p->1041 rcv_index:d psm_imesh:p->189 pff_imesh:p->188
+  NEW 204 INTERSECTION_DATA: uv_type:u values:f[]
+  NEW 205 OFFSET_VALUES: values:d[]
+  NEW 206 MESH_OFFSET_DATA: mesh_index_map:p->205 schema_data:p->211 schema_data_offset_high:d schema_data_offset_low:d
+  NEW 207 SCHEMA_CHAR_VALUES: values:c[]
+  NEW 208 NEW_NODE_MAP: next:p->1043 exemplar_offset_high:d exemplar_offset_low:d node_type:n vla_field_xmt_code:l name:p->207 description:p->207 field_maps:p[]->210
+  NEW 209 MOD_NODE_MAP: next:p->1043 exemplar_offset_high:d exemplar_offset_low:d node_type:n vla_field_xmt_code:l field_maps:p[]->1044
+  NEW 210 NEW_FIELD_MAP: name:p->207 ptr_class:n n_elts:d type:p->207
+  NEW 211 SCHEMA_DATA: node_map:p->1043
+  NEW 212 OLD_NODE_MAP: next:p->1043 exemplar_offset_high:d exemplar_offset_low:d node_type:n
+  NEW 213 OLD_FIELD_MAP: base_index:u

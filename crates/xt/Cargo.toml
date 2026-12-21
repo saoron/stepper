@@ -8,3 +8,6 @@ description = "Parasolid XT (text transmit) reader"
 [dependencies]
 stepper-kernel.workspace = true
 rayon.workspace = true
+glam.workspace = true
+rustc-hash = "2"
+memchr = "2"
