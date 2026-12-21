@@ -1,0 +1,13 @@
+## Install
+
+**macOS** (12 or later, Apple silicon or Intel): download **Stepper-{version}-macOS.dmg**, open it and drag Stepper to Applications. The app is signed with a Developer ID and notarized by Apple, so it opens without warnings.
+
+**Windows** (10 or 11, 64-bit): download **Stepper-{version}-Windows-x64.zip**, unzip it and run `Stepper.exe`. It is a single file with nothing to install. The exe is not code-signed yet, so SmartScreen may warn the first time: click **More info › Run anyway**. To open models by double-clicking them, right-click a `.step` file, choose **Open with › Choose another app**, browse to `Stepper.exe` and tick **Always**.
+
+## Downloads
+
+| File | |
+|---|---|
+| `Stepper-{version}-macOS.dmg` | macOS, drag-to-install disk image |
+| `Stepper-{version}-macOS.zip` | macOS, the same app zipped |
+| `Stepper-{version}-Windows-x64.zip` | Windows, `Stepper.exe` |

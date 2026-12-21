@@ -1,9 +1,13 @@
-//! Stepper — a fast STEP / Parasolid viewer for macOS.
+//! Stepper — a fast STEP / Parasolid viewer for macOS and Windows.
 //!
-//! Architecture: winit window + wgpu (Metal) renderer + egui overlay.
+//! Architecture: winit window + wgpu (Metal / DirectX 12) renderer + egui
+//! overlay.
 //! Frames are rendered only on demand (input, loading, UI animation), so an
 //! idle window costs nothing. Files load on a background thread that also
 //! builds the GPU buffers; the main thread only swaps them in.
+
+// Release builds on Windows are GUI apps: no console window opens.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod brand;
 mod camera;
@@ -124,6 +128,13 @@ impl AppState {
             .with_title("Stepper")
             .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(480.0, 320.0));
+        // Title bar and taskbar icons from the .exe's icon resource.
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            let icon = || winit::window::Icon::from_resource(1, None).ok();
+            attrs.with_window_icon(icon()).with_taskbar_icon(icon())
+        };
         let trace = std::env::var_os("STEPPER_TRACE").is_some();
         let t = |what: &str| {
             if trace {
@@ -659,6 +670,7 @@ impl AppState {
             Key::Character(c) => match c.as_str() {
                 "z" | "Z" if cmd && self.modifiers.shift_key() => self.redo_visibility(),
                 "z" | "Z" if cmd => self.undo_visibility(),
+                "y" | "Y" if cmd => self.redo_visibility(),
                 "o" | "O" if cmd => self.open_dialog(),
                 "w" | "W" | "q" | "Q" if cmd => event_loop.exit(),
                 "f" | "F" => self.fit(),
@@ -1237,8 +1249,23 @@ fn start_load(path: PathBuf) {
         .expect("spawn loader");
 }
 
+/// A release .exe is a GUI app without a console of its own; when it is
+/// started from a terminal, print diagnostics there.
+#[cfg(windows)]
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: a plain Win32 call; it fails harmlessly without a parent console.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
 fn main() {
     START.get_or_init(Instant::now);
+    #[cfg(windows)]
+    attach_parent_console();
     // Start reading immediately: parsing overlaps AppKit, window and GPU startup.
     let pending: Vec<PathBuf> = std::env::args_os()
         .skip(1)

@@ -107,34 +107,105 @@ pub struct UiState {
 const CUBE_FONT: &str = "cube";
 static HAVE_CUBE_FONT: AtomicBool = AtomicBool::new(false);
 
+/// Add a system font to `family`, ahead of the bundled ones. False if the
+/// file is missing.
+#[cfg(any(target_os = "macos", windows))]
+fn add_system_font(
+    ctx: &egui::Context,
+    name: &str,
+    path: &std::path::Path,
+    family: egui::FontFamily,
+    tweak: egui::FontTweak,
+) -> bool {
+    use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    ctx.add_font(FontInsert {
+        name: name.into(),
+        data: egui::FontData::from_owned(bytes).tweak(tweak),
+        families: vec![InsertFontFamily {
+            family,
+            priority: FontPriority::Highest,
+        }],
+    });
+    true
+}
+
+/// Native look: the system UI font, and a condensed bold for the view cube.
+/// The bundled egui fonts stay as fallbacks for symbols.
+fn load_system_fonts(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::path::Path;
+        add_system_font(
+            ctx,
+            "SF",
+            Path::new("/System/Library/Fonts/SFNS.ttf"),
+            egui::FontFamily::Proportional,
+            Default::default(),
+        );
+        if add_system_font(
+            ctx,
+            "DIN Condensed Bold",
+            Path::new("/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf"),
+            egui::FontFamily::Name(CUBE_FONT.into()),
+            Default::default(),
+        ) {
+            HAVE_CUBE_FONT.store(true, Ordering::Relaxed);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()),
+        )
+        .join("Fonts");
+        add_system_font(
+            ctx,
+            "Segoe UI",
+            &dir.join("segoeui.ttf"),
+            egui::FontFamily::Proportional,
+            Default::default(),
+        );
+        // Bahnschrift is Windows' DIN; set bold and condensed it matches
+        // the macOS cube labels.
+        let din = egui::FontTweak {
+            coords: egui::epaint::text::VariationCoords::new([("wght", 700.0), ("wdth", 75.0)]),
+            ..Default::default()
+        };
+        let cube = egui::FontFamily::Name(CUBE_FONT.into());
+        if add_system_font(ctx, "Bahnschrift", &dir.join("bahnschrift.ttf"), cube.clone(), din)
+            || add_system_font(
+                ctx,
+                "Segoe UI Bold",
+                &dir.join("segoeuib.ttf"),
+                cube,
+                Default::default(),
+            )
+        {
+            HAVE_CUBE_FONT.store(true, Ordering::Relaxed);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = ctx;
+}
+
+/// A shortcut, written the Mac way ("⌘O", "⇧H"), in this platform's notation.
+pub fn keys(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(target_os = "macos") {
+        text.into()
+    } else {
+        text.replace("⇧⌘Z", "Ctrl+Y")
+            .replace("⇧⌘", "Ctrl+Shift+")
+            .replace('⌘', "Ctrl+")
+            .replace('⇧', "Shift+")
+            .into()
+    }
+}
+
 pub fn setup_style(ctx: &egui::Context) {
-    // Native look: use the system UI font (San Francisco) when available;
-    // the bundled egui fonts stay as fallbacks for symbols.
-    #[cfg(target_os = "macos")]
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") {
-        use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-        ctx.add_font(FontInsert {
-            name: "SF".into(),
-            data: egui::FontData::from_owned(bytes),
-            families: vec![InsertFontFamily {
-                family: egui::FontFamily::Proportional,
-                priority: FontPriority::Highest,
-            }],
-        });
-    }
-    #[cfg(target_os = "macos")]
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf") {
-        use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-        ctx.add_font(FontInsert {
-            name: "DIN Condensed Bold".into(),
-            data: egui::FontData::from_owned(bytes),
-            families: vec![InsertFontFamily {
-                family: egui::FontFamily::Name(CUBE_FONT.into()),
-                priority: FontPriority::Highest,
-            }],
-        });
-        HAVE_CUBE_FONT.store(true, Ordering::Relaxed);
-    }
+    load_system_fonts(ctx);
     ctx.set_visuals(egui::Visuals::light());
     let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = Vec2::new(6.0, 4.0);
@@ -205,7 +276,7 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                     ui.add(egui::Image::new(mark));
                     ui.add_space(8.0);
                 }
-                if icons::button(ui, Icon::Open, false, false, "Open a STEP or Parasolid file  ⌘O")
+                if icons::button(ui, Icon::Open, false, false, &keys("Open a STEP or Parasolid file  ⌘O"))
                     .clicked()
                 {
                     actions.push(Action::Open);
@@ -247,17 +318,17 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                     gap(ui);
                     let any_hidden = app.flags.iter().any(|f| f & crate::render::FLAG_HIDDEN != 0);
                     ui.add_enabled_ui(any_hidden, |ui| {
-                        if icons::button(ui, Icon::Eye, false, false, "Show all  ⇧H").clicked() {
+                        if icons::button(ui, Icon::Eye, false, false, &keys("Show all  ⇧H")).clicked() {
                             actions.push(Action::ShowAll);
                         }
                     });
                     ui.add_enabled_ui(app.can_undo_visibility(), |ui| {
-                        if icons::button(ui, Icon::Undo, false, false, "Undo hide  ⌘Z").clicked() {
+                        if icons::button(ui, Icon::Undo, false, false, &keys("Undo hide  ⌘Z")).clicked() {
                             actions.push(Action::Undo);
                         }
                     });
                     ui.add_enabled_ui(app.can_redo_visibility(), |ui| {
-                        if icons::button(ui, Icon::Redo, false, false, "Redo  ⇧⌘Z").clicked() {
+                        if icons::button(ui, Icon::Redo, false, false, &keys("Redo  ⇧⌘Z")).clicked() {
                             actions.push(Action::Redo);
                         }
                     });
@@ -357,7 +428,7 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                         .on_hover_text(s.tess.first_errors.join("\n"));
                     }
                 } else {
-                    ui.label(weak("Drop a .step / .stp / .x_t file, or press ⌘O".into()));
+                    ui.label(weak(keys("Drop a .step / .stp / .x_t file, or press ⌘O").into_owned()));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(doc) = &app.doc {
@@ -627,7 +698,7 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             painter.text(
                 egui::pos2(c.x, img.max.y + 30.0),
                 egui::Align2::CENTER_CENTER,
-                "Drop a STEP or Parasolid (.x_t) file here, or press ⌘O",
+                keys("Drop a STEP or Parasolid (.x_t) file here, or press ⌘O"),
                 egui::FontId::proportional(15.0),
                 Color32::from_rgb(0x3a, 0x46, 0x5e),
             );
@@ -701,11 +772,11 @@ fn context_menu(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>
                     }
                     ui.separator();
                 }
-                if item(ui, "Show all", "⇧H", any_hidden) {
+                if item(ui, "Show all", &keys("⇧H"), any_hidden) {
                     actions.push(Action::ShowAll);
                     actions.push(Action::CloseMenu);
                 }
-                if item(ui, "Undo", "⌘Z", app.can_undo_visibility()) {
+                if item(ui, "Undo", &keys("⌘Z"), app.can_undo_visibility()) {
                     actions.push(Action::Undo);
                     actions.push(Action::CloseMenu);
                 }

@@ -1,6 +1,6 @@
 # Stepper architecture
 
-Stepper is a macOS viewer for STEP (`.step`/`.stp`) and Parasolid (`.x_t`) files.
+Stepper is a viewer for STEP (`.step`/`.stp`) and Parasolid (`.x_t`) files, built for macOS and also shipped for Windows.
 It is built for speed: open a file and see it in 3D, at full frame rate, within moments.
 
 ## Why Rust
@@ -95,6 +95,16 @@ Load time on the CPU, minimum of 30 runs of `stepper-bench`:
   | Large structure | 1.05M | 0.91 ms | 1,100 fps |
 
   Per-frame CPU work is a handful of draw calls plus egui (well under 1 ms).
+
+## Windows
+
+The same code builds for Windows; only the platform shell differs.
+
+- **Renderer:** wgpu picks DirectX 12 (Vulkan as a fallback). Shaders are compiled with FXC, which ships with Windows, so the app needs no extra DLLs.
+- **Executable:** a release build is a GUI-subsystem `.exe`. When it is started from a terminal it attaches to that console, so diagnostics still print. `crates/app/build.rs` embeds the icon (`packaging/windows/stepper.ico`, made by `make_assets.py`) and version info. The title bar and taskbar take their icon from that resource.
+- **Fonts and keys:** Segoe UI is the UI font, and the view cube uses Bahnschrift at bold weight and condensed width (Windows' DIN, close to the macOS DIN Condensed). Shortcut labels are written the Mac way in the code, and `ui::keys` turns them into Ctrl notation.
+- **Input:** Windows reports touchpad scrolling as wheel steps, so it zooms rather than orbits.
+- **Release build:** cross-compiled from macOS for `x86_64-pc-windows-gnu` with MinGW-w64, which `scripts/release.sh` does when MinGW is installed. The result links only system DLLs, including the universal C runtime.
 
 ## Debug switches (environment variables)
 

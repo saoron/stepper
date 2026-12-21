@@ -1,0 +1,207 @@
+# Builds and tests Stepper on Windows and macOS for every push and pull
+# request. A tag vX.Y.Z also signs and notarizes the macOS app and publishes
+# a GitHub release with both platforms' packages.
+#
+# macOS signing secrets (without them the app is signed ad hoc, and a tag
+# build fails rather than publish it):
+#   MACOS_CERTIFICATE_P12       base64 of a .p12 with the Developer ID
+#                               Application certificate and its private key
+#   MACOS_CERTIFICATE_PASSWORD  the .p12's password
+#   APPLE_ID                    an Apple ID in the same team, for notarization
+#   APPLE_APP_PASSWORD          an app-specific password for that Apple ID
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust (version pinned in rust-toolchain.toml)
+        run: cargo --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: windows-
+
+      - name: Test
+        run: cargo test --release --workspace
+
+      - name: Build
+        run: cargo build --release -p stepper
+
+      # Opens the window, renders the test assembly and saves a screenshot.
+      - name: Render the test assembly
+        shell: bash
+        env:
+          STEPPER_CAPTURE: windows.png
+        run: |
+          timeout 300 target/release/stepper.exe testdata/stairs.step
+          test -s windows.png
+
+      - name: Upload the screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-windows
+          path: windows.png
+          if-no-files-found: ignore
+
+      - name: Package
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p pkg dist
+          cp target/release/stepper.exe pkg/Stepper.exe
+          (cd pkg && 7z a -tzip -bd "../dist/Stepper-$version-Windows-x64.zip" Stepper.exe)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal
+    runs-on: macos-15
+    env:
+      HAVE_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust (version pinned in rust-toolchain.toml)
+        run: |
+          cargo --version
+          rustup target add x86_64-apple-darwin
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: macos-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: macos-
+
+      - name: Test
+        run: cargo test --release --workspace
+
+      - name: Import the Developer ID certificate
+        if: env.HAVE_CERT == 'true'
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kc_pass=$(openssl rand -hex 24)
+          security create-keychain -p "$kc_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Apple's Developer ID intermediates, to complete the chain.
+          for ca in DeveloperIDCA DeveloperIDG2CA; do
+            curl -fsSL "https://www.apple.com/certificateauthority/$ca.cer" -o "$RUNNER_TEMP/$ca.cer"
+            security import "$RUNNER_TEMP/$ca.cer" -k "$keychain" || true
+          done
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          id=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
+          if [ -z "$id" ]; then
+            echo "::error::No Developer ID Application identity in MACOS_CERTIFICATE_P12"
+            exit 1
+          fi
+          echo "SIGN_ID=$id" >> "$GITHUB_ENV"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      - name: Build, sign, notarize and package
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          REQUIRE_NOTARIZATION: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
+          SKIP_WINDOWS: "1"
+        run: scripts/release.sh
+
+      - name: Render the test assembly
+        continue-on-error: true
+        env:
+          STEPPER_CAPTURE: macos.png
+        run: |
+          perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/stairs.step
+          test -s macos.png
+
+      - name: Upload the screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-macos
+          path: macos.png
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-macos
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
+
+      - name: Remove the signing keychain
+        if: always() && env.KEYCHAIN != ''
+        run: security delete-keychain "$KEYCHAIN"
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          sed "s/{version}/$version/g" packaging/release-notes.md > "$RUNNER_TEMP/notes.md"
+          ls -l dist
+          (cd dist && sha256sum *) | tee "$RUNNER_TEMP/sums.txt"
+          printf '\n## SHA-256\n\n```\n%s\n```\n' "$(cat "$RUNNER_TEMP/sums.txt")" >> "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Stepper $version" --notes-file "$RUNNER_TEMP/notes.md"
