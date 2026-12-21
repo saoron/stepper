@@ -3,15 +3,20 @@
 
 ## What's new
 
-- **Windows.** Stepper now runs on Windows 10 and 11 (64-bit) as a single `Stepper.exe`. It renders with DirectX 12 and needs nothing else installed.
-- **Signed and notarized on macOS.** The app is signed with a Developer ID and notarized by Apple, so it opens without the Gatekeeper workaround 0.1.0 needed.
-- Ctrl+Y redoes on Windows, alongside Ctrl+Shift+Z. Tooltips and menus show shortcuts in each platform's notation.
+- **DXF drawings.** Open or drop `.dxf` files, ASCII or binary, from R12 on.
+  - Each layer is a tree entry you can hide, isolate or select, with its block references under it. Layers that are off or frozen in the file start hidden.
+  - Drawn: lines, arcs, circles, ellipses, splines and wide polylines; solid and pattern hatches; text and multi-line text; blocks with attributes and arrays; dimensions; 3D faces and meshes.
+  - A flat drawing opens from the top, in orthographic, on a light sheet.
+  - It is fast: a 16 MB board fabrication drawing (1.3M triangles) loads in about 50 ms.
+  - Not drawn yet: dashed linetypes (shown solid), lineweights, raster images and ACIS solids.
+- **Line picking.** A click within a few pixels of a line selects it.
+- **Framing.** The view refits when the window settles to its final size after opening a file, and wide models in orthographic are centred correctly.
 
 ## Install
 
 **macOS** (12 or later, Apple silicon or Intel): download **Stepper-{version}-macOS.dmg**, open it and drag Stepper to Applications. The app is signed with a Developer ID and notarized by Apple, so it opens without warnings.
 
-**Windows** (10 or 11, 64-bit): download **Stepper-{version}-Windows-x64.zip**, unzip it and run `Stepper.exe`. It is a single file with nothing to install. The exe is not code-signed yet, so SmartScreen may warn the first time: click **More info › Run anyway**. To open models by double-clicking them, right-click a `.step` file, choose **Open with › Choose another app**, browse to `Stepper.exe` and tick **Always**.
+**Windows** (10 or 11, 64-bit): download **Stepper-{version}-Windows-x64.zip**, unzip it and run `Stepper.exe`. It is a single file with nothing to install. The exe is not code-signed yet, so SmartScreen may warn the first time: click **More info › Run anyway**. To open files by double-clicking them, right-click a `.step` (or `.dxf`) file, choose **Open with › Choose another app**, browse to `Stepper.exe` and tick **Always**.
 
 ## Downloads
 
