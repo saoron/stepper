@@ -4,11 +4,18 @@
 
 A very fast 3D viewer for macOS: open or drop a **STEP** (`.step`, `.stp`) or **Parasolid** (`.x_t`) file and see it in 3D. It is written in Rust, from the parser to the Metal renderer.
 
+## Install
+
+Download `Stepper-<version>-macOS.dmg` from [Releases](https://github.com/saoron/stepper/releases), open it and drag Stepper to Applications. It runs on macOS 12 or later, on Apple silicon and Intel Macs.
+
+The app is not notarized yet, so macOS blocks it the first time. To open it, try it once, then go to System Settings › Privacy & Security and click **Open Anyway**. Alternatively, run `xattr -dr com.apple.quarantine /Applications/Stepper.app`.
+
 ## Build and run
 
 ```sh
 cargo run --release -p stepper -- path/to/model.step   # run directly
 scripts/bundle.sh                                     # build dist/Stepper.app
+scripts/release.sh                                    # universal app, .dmg and .zip
 open dist/Stepper.app                                 # or double-click a .step in Finder
 ```
 
