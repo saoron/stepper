@@ -1,0 +1,10 @@
+[package]
+name = "stepper-xt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Parasolid XT (text transmit) reader"
+
+[dependencies]
+stepper-kernel.workspace = true
+rayon.workspace = true

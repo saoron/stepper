@@ -1,0 +1,11 @@
+[package]
+name = "stepper-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "B-rep geometry, NURBS evaluation and fast parallel tessellation"
+
+[dependencies]
+glam.workspace = true
+rayon.workspace = true
+spade.workspace = true

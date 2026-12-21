@@ -1,0 +1,13 @@
+[package]
+name = "stepper-loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "File loading, format dispatch, parallel tessellation and scene flattening"
+
+[dependencies]
+stepper-kernel.workspace = true
+stepper-step.workspace = true
+stepper-xt.workspace = true
+rayon.workspace = true
+memmap2.workspace = true

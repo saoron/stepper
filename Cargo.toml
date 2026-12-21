@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/kernel", "crates/step", "crates/xt", "crates/loader", "crates/app", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+stepper-kernel = { path = "crates/kernel" }
+stepper-step = { path = "crates/step" }
+stepper-xt = { path = "crates/xt" }
+stepper-loader = { path = "crates/loader" }
+glam = "0.34"
+rayon = "1.12"
+memmap2 = "0.9"
+spade = "2.15"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+debug = "line-tables-only"
+
+# Geometry code is unusably slow unoptimized; keep dev builds fast at runtime.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

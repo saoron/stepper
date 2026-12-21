@@ -1,0 +1,12 @@
+[package]
+name = "stepper-step"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fast parallel ISO 10303-21 (STEP AP203/AP214/AP242) B-rep reader"
+
+[dependencies]
+stepper-kernel.workspace = true
+rayon.workspace = true
+memchr = "2"
+rustc-hash = "2"
