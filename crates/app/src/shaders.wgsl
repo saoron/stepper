@@ -1,5 +1,5 @@
 // Stepper shaders: shaded faces, flat drawing fills, B-rep edges and drawing
-// lines, id picking, background.
+// lines, ghosts of hidden objects, id picking, background.
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -204,6 +204,77 @@ fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     }
     let d = g.params.z;
     return vec4<f32>(d, d, d * 1.05, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Ghosts: hidden objects drawn faint and see-through, most opaque along
+// their outline, so what was hidden stays in view as a contour. Only hidden
+// objects pass; everything else collapses.
+
+fn ghost_clip(f: u32, c: vec4<f32>) -> vec4<f32> {
+    if ((f & 1u) == 0u) { return vec4<f32>(0.0, 0.0, -2.0, 1.0); }
+    return c;
+}
+
+@vertex
+fn vs_ghost(v: MeshIn, i: Inst) -> MeshOut {
+    var o: MeshOut;
+    let id = v.id + i.id;
+    let f = flag_of(id);
+    let w = xform_point(i, v.pos) + offset_of(id);
+    o.world = w;
+    o.nrm = xform_dir(i, v.nrm.xyz);
+    o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
+    o.flags = f;
+    o.clip = ghost_clip(f, fill_bias(g.view_proj * vec4<f32>(w, 1.0), v.nrm));
+    return o;
+}
+
+@fragment
+fn fs_ghost(in: MeshOut) -> @location(0) vec4<f32> {
+    var v: vec3<f32>;
+    if (g.params.x > 0.5) {
+        v = -g.cam_fwd.xyz;
+    } else {
+        v = normalize(g.cam_pos.xyz - in.world);
+    }
+    // Faces seen edge-on (the silhouette) are the most opaque.
+    var a = 0.05;
+    if (dot(in.nrm, in.nrm) > 1e-10) {
+        let rim = 1.0 - abs(dot(normalize(in.nrm), v));
+        a = 0.025 + 0.30 * rim * rim * rim;
+    }
+    var c = mix(in.color.rgb, vec3<f32>(0.92, 0.95, 1.0), 0.45);
+    if ((in.flags & 2u) != 0u) {
+        c = g.sel_color.rgb;
+        a = a * 1.6 + 0.06;
+    }
+    return vec4<f32>(c, a);
+}
+
+@vertex
+fn vs_ghost_line(v: LineIn, i: Inst) -> LineOut {
+    var o: LineOut;
+    let id = v.id + i.id;
+    let f = flag_of(id);
+    o.flags = f;
+    o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
+    let c = g.view_proj * vec4<f32>(xform_point(i, v.pos) + offset_of(id), 1.0);
+    o.clip = ghost_clip(f, line_nudge(c, v.color.a > 0.0));
+    return o;
+}
+
+@fragment
+fn fs_ghost_line(in: LineOut) -> @location(0) vec4<f32> {
+    if ((in.flags & 2u) != 0u) {
+        return vec4<f32>(g.sel_color.rgb, 0.55);
+    }
+    if (in.color.a > 0.0) {
+        return vec4<f32>(in.color.rgb, 0.25);
+    }
+    // A B-rep edge: the edge colour, faint.
+    let d = g.params.z;
+    return vec4<f32>(d, d, d * 1.05, 0.22);
 }
 
 // ---------------------------------------------------------------------------

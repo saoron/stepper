@@ -2809,6 +2809,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "stepper-gltf"
+version = "0.3.0"
+dependencies = [
+ "glam",
+ "rayon",
+ "rustc-hash 2.1.5",
+ "stepper-kernel",
+]
+
+[[package]]
 name = "stepper-kernel"
 version = "0.3.0"
 dependencies = [
@@ -2825,6 +2835,7 @@ dependencies = [
  "memmap2",
  "rayon",
  "stepper-dxf",
+ "stepper-gltf",
  "stepper-kernel",
  "stepper-step",
  "stepper-xt",

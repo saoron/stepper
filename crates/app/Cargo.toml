@@ -3,7 +3,7 @@ name = "stepper"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Stepper: a very fast STEP / Parasolid / DXF 3D viewer"
+description = "Stepper: a very fast STEP / Parasolid / DXF / glTF 3D viewer"
 
 [[bin]]
 name = "stepper"

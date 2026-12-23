@@ -491,6 +491,8 @@ impl Gpu {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub edges: bool,
+    /// Draw hidden objects as faint see-through ghosts.
+    pub ghosts: bool,
     pub background_top: [f32; 3],
     pub background_bottom: [f32; 3],
     /// Explode amount, 0..1: scales the offsets given to `set_offsets`.
@@ -501,6 +503,7 @@ impl Default for Style {
     fn default() -> Self {
         Style {
             edges: true,
+            ghosts: true,
             background_top: crate::brand::BG_TOP,
             background_bottom: crate::brand::BG_BOTTOM,
             explode: 0.0,
@@ -521,6 +524,10 @@ pub struct Renderer {
     mesh: wgpu::RenderPipeline,
     mesh_transparent: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
+    ghost: wgpu::RenderPipeline,
+    ghost_line: wgpu::RenderPipeline,
+    /// Some object is hidden: the ghost pass has something to draw.
+    any_hidden: bool,
     bg: wgpu::RenderPipeline,
     pick: wgpu::RenderPipeline,
     pick_line: wgpu::RenderPipeline,
@@ -708,6 +715,28 @@ impl Renderer {
             &opaque_targets,
             ms,
         );
+        // Ghosts blend over everything visible and never write depth, so
+        // visible parts still hide them and they never hide each other.
+        let ghost = pipeline(
+            "ghost",
+            "vs_ghost",
+            "fs_ghost",
+            &[Some(mesh_layout.clone()), Some(inst_layout.clone())],
+            tri,
+            depth(false, wgpu::CompareFunction::Greater),
+            &blend_targets,
+            ms,
+        );
+        let ghost_line = pipeline(
+            "ghost-lines",
+            "vs_ghost_line",
+            "fs_ghost_line",
+            &[Some(line_layout.clone()), Some(inst_layout.clone())],
+            wgpu::PrimitiveTopology::LineList,
+            depth(false, wgpu::CompareFunction::GreaterEqual),
+            &blend_targets,
+            ms,
+        );
         let bg = pipeline(
             "background",
             "vs_bg",
@@ -792,6 +821,9 @@ impl Renderer {
             mesh,
             mesh_transparent,
             line,
+            ghost,
+            ghost_line,
+            any_hidden: false,
             bg,
             pick,
             pick_line,
@@ -858,6 +890,7 @@ impl Renderer {
 
     /// Upload per-object flags (hidden / selected / hover).
     pub fn set_flags(&mut self, gpu: &Gpu, flags: &[u32]) {
+        self.any_hidden = flags.iter().any(|f| f & FLAG_HIDDEN != 0);
         let n = flags.len().max(1) as u64;
         if n > self.flags_cap {
             self.flags_cap = n.next_power_of_two();
@@ -950,6 +983,28 @@ impl Renderer {
                     d.base_vertex,
                     d.first_instance..d.first_instance + d.instance_count,
                 );
+            }
+        }
+        if style.ghosts && self.any_hidden {
+            pass.set_pipeline(&self.ghost);
+            pass.set_vertex_buffer(0, m.vbuf.slice(..));
+            for d in m.opaque.iter().chain(&m.transparent) {
+                pass.draw_indexed(
+                    d.first_index..d.first_index + d.index_count,
+                    d.base_vertex,
+                    d.first_instance..d.first_instance + d.instance_count,
+                );
+            }
+            if let Some(lb) = &m.lbuf {
+                pass.set_pipeline(&self.ghost_line);
+                pass.set_vertex_buffer(0, lb.slice(..));
+                let edges = if style.edges { &m.lines[..] } else { &[] };
+                for d in edges.iter().chain(&m.wires) {
+                    pass.draw(
+                        d.first_vertex..d.first_vertex + d.vertex_count,
+                        d.first_instance..d.first_instance + d.instance_count,
+                    );
+                }
             }
         }
     }

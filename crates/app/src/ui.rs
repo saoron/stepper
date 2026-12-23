@@ -27,6 +27,8 @@ pub enum Action {
     /// Undo the last hide / isolate / show.
     Undo,
     Redo,
+    /// Hidden objects as ghosts, or not at all.
+    ToggleGhosts,
     ExplodeMode,
     CloseMenu,
     #[allow(dead_code)]
@@ -332,6 +334,12 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                             actions.push(Action::Redo);
                         }
                     });
+                    ui.add_enabled_ui(!app.plan_view, |ui| {
+                        let tip = "Hidden parts as see-through outlines  G";
+                        if icons::button(ui, Icon::Ghost, app.ghosts, false, tip).clicked() {
+                            actions.push(Action::ToggleGhosts);
+                        }
+                    });
                     gap(ui);
                     let (r, _) = ui.allocate_exact_size(vec2(24.0, 28.0), egui::Sense::hover());
                     let ink = if ui.is_enabled() {
@@ -403,22 +411,33 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                 } else if let Some(doc) = &app.doc {
                     let s = &doc.scene.stats;
                     ui.label(weak(format!("{} {:.1} MB", s.format, s.bytes as f64 / 1e6)));
+                    // Mesh formats (DXF, glTF) have no B-rep faces to tessellate.
+                    let brep = s.tess.faces > 0;
+                    let tess = if brep { format!(" · tessellate {}", ms(s.tessellate)) } else { String::new() };
                     ui.label(weak(format!(
-                        "parse {} · tessellate {} · GPU {:.0} ms · total {}",
+                        "parse {}{tess} · GPU {:.0} ms · total {}",
                         ms(s.parse + s.build),
-                        ms(s.tessellate),
                         doc.upload_ms,
                         ms(doc.load_time)
                     )));
+                    let faces = if brep { format!(" · {} faces", fmt_count(s.tess.faces as u64)) } else { String::new() };
                     ui.label(weak(format!(
-                    "{} parts · {} instances · {} faces · {} triangles · {} draws · {:.0} MB GPU",
+                    "{} parts · {} instances{faces} · {} triangles · {} draws · {:.0} MB GPU",
                     fmt_count(s.parts as u64),
                     fmt_count(s.instances as u64),
-                    fmt_count(s.tess.faces as u64),
                     fmt_count(doc.triangles),
                     doc.draw_calls,
                     doc.gpu_bytes as f64 / 1e6
                 )));
+                    if !s.warnings.is_empty() {
+                        let n = s.warnings.len();
+                        ui.label(
+                            RichText::new(if n == 1 { "1 warning".to_string() } else { format!("{n} warnings") })
+                                .size(12.0)
+                                .color(Color32::from_rgb(170, 100, 0)),
+                        )
+                        .on_hover_text(s.warnings.join("\n"));
+                    }
                     if s.tess.failed_faces > 0 {
                         ui.label(
                             RichText::new(format!("{} faces skipped", s.tess.failed_faces))
@@ -428,7 +447,7 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                         .on_hover_text(s.tess.first_errors.join("\n"));
                     }
                 } else {
-                    ui.label(weak(keys("Drop a .step / .x_t / .dxf file, or press ⌘O").into_owned()));
+                    ui.label(weak(keys("Drop a .step / .x_t / .dxf / .glb file, or press ⌘O").into_owned()));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(doc) = &app.doc {
@@ -698,7 +717,7 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             painter.text(
                 egui::pos2(c.x, img.max.y + 30.0),
                 egui::Align2::CENTER_CENTER,
-                keys("Drop a STEP, Parasolid (.x_t) or DXF file here, or press ⌘O"),
+                keys("Drop a STEP, Parasolid (.x_t), DXF or GLB file here, or press ⌘O"),
                 egui::FontId::proportional(15.0),
                 Color32::from_rgb(0x3a, 0x46, 0x5e),
             );

@@ -1,0 +1,12 @@
+[package]
+name = "stepper-gltf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "glTF 2.0 binary (GLB) reader with meshopt decompression: meshes, materials and the node tree as render meshes"
+
+[dependencies]
+stepper-kernel.workspace = true
+glam.workspace = true
+rayon.workspace = true
+rustc-hash = "2"

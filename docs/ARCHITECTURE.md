@@ -48,6 +48,8 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
 
 DXF takes a shorter path. `crates/dxf` reads the file and builds meshes directly: a drawing has no B-rep and no faces to tessellate. The loader turns its layers and block references into the same `Scene`.
 
+glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node tree, and the loader places the tree into the `Scene`.
+
 - **STEP reader.**
   - The file is memory-mapped and the DATA section is split into chunks at record boundaries.
   - Chunks are scanned and parsed in parallel, straight into a typed entity enum. There is no generic AST.
@@ -87,6 +89,31 @@ DXF takes a shorter path. `crates/dxf` reads the file and builds meshes directly
   - **Limits.**
     - A hatch that would need over 5,000 lines per family is drawn as its outline.
     - A drawing past 80M vertices is cut short with a warning.
+- **glTF reader.**
+  - **JSON.**
+    - A small borrowed parser: strings and numbers stay slices of the file until they are read.
+    - A KiCad board export carries one primitive per B-rep face, so its JSON runs to megabytes. Lazy numbers keep that cheap.
+  - **Buffers.**
+    - The BIN chunk is used in place.
+    - Buffer views are resolved in parallel. Meshopt-compressed views (`EXT_meshopt_compression` and `KHR_meshopt_compression`) are decoded at the same time, one view per task.
+    - The decoder is a scalar port of meshoptimizer's reference decoders. It covers codec versions 0 and 1, the triangle and index-sequence codecs, and the octahedral, quaternion, exponential and colour filters.
+    - Every length is checked, and a vertex stream must end exactly where its tail begins.
+  - **Accessors.** Each component type gets its own monomorphized reader (a macro over a generic gather), so reading f32 or normalized i16 is a tight loop. Reading through function pointers instead doubled the build time of a 2M-triangle file. Sparse accessors patch the values afterwards.
+  - **Meshes.**
+    - Each glTF mesh merges its primitives into one kernel `Mesh`. Meshes are built in parallel.
+    - Strips and fans become triangle lists. Lines, loops and line strips become wires.
+    - A mesh without normals is drawn flat: each triangle gets its own corners.
+    - glTF colours are linear. They become the sRGB vertex colours the renderer takes.
+  - **Feature edges.**
+    - A mesh has no B-rep edges, so the Edges toggle shows feature edges instead.
+    - Vertices are welded by exact position (exporters repeat seam vertices verbatim), and triangle sides are sorted by welded ends.
+    - A side used once is a border, and one used three or more times is non-manifold; both are drawn.
+    - A side shared by two triangles is drawn when the normals of its two uses differ by more than about 8°, or 30° for flat normals the reader computed.
+    - A side whose two uses share the same vertices is smooth by construction, and is skipped without a test.
+    - Edges of a 947k-triangle mesh take 43 ms.
+  - **Axes and tree.**
+    - glTF is in metres and Y-up. The root transform scales by 1000 and turns +Y into +Z.
+    - The tree comes from the default scene. The walk is iterative, with a guard against cycles. Several scene roots get one root above them, named after the scene or the file.
 - **Renderer.**
   - A part used once is transformed to world space and merged into one big draw. A part used two or more times is GPU-instanced, so 1,155 instances cost 149 draws.
   - Vertices are 28 bytes: position f32×3, normal snorm16×4, colour RGBA8, object id.
@@ -99,6 +126,11 @@ DXF takes a shorter path. `crates/dxf` reads the file and builds meshes directly
     - Their draw order rides in the normal's w and becomes a tiny depth bias, so coplanar fills stack in file order with no z-fighting.
     - In orthographic the bias is in clip space; in perspective it is relative.
   - Lines carry their own colour.
+  - Hidden objects collapse in the vertex shaders, except in a ghost pass drawn last, which takes only hidden objects.
+    - The ghost pass is alpha-blended and depth-tested against the visible parts, without writing depth.
+    - Surface alpha grows with (1 − |n·v|)³, so faces seen edge-on (the outline) show most. Edges are drawn faint over it.
+    - Ghosts are not picked. The pass is skipped while nothing is hidden.
+    - Plan view turns ghosts off, so a drawing's hidden layers stay gone.
   - Explode: each object id has an offset (its centre's distance from the assembly centre, or one axis of it, scaled so the farthest part moves 1.5× the assembly radius) in a storage buffer. The slider only changes one uniform, so dragging it costs nothing.
   - The view cube and context menu are egui shapes. Cube labels are text meshes mapped onto the faces, so they turn and foreshorten with the cube.
 - **Plan view.**
@@ -120,6 +152,9 @@ Load time on the CPU, minimum of 30 runs of `stepper-bench`:
 | KiCad board assembly (128 parts, 1,054 instances) | 18 MB | 5 ms | 2 ms | 16 ms | 24 ms | 432k |
 | Creo assembly (3,955 parts) | 114 MB | 28 ms | 13 ms | 57 ms | 104 ms | 817k |
 | PCB fabrication drawing, DXF (596 layers and blocks) | 16 MB | 17 ms | 32 ms | – | 52 ms | 1.28M |
+| KiCad board export, GLB (1,162 parts) | 12.7 MB | 16 ms | 12 ms | – | 32 ms | 276k |
+| Mechanical assembly, GLB (38 parts) | 63 MB | 0.3 ms | 56 ms | – | 59 ms | 2.12M |
+| Board assembly, GLB with meshopt (951 parts) | 5.3 MB | 2.8 ms | 7.9 ms | – | 12 ms | 488k |
 
 - Launch to first frame with the model, opening the 84 MB board: about 240 ms. About 190 ms of that is AppKit launch, window creation and the first display pass; the 50 ms load runs alongside it.
 - Orbiting holds the display rate (120 Hz ProMotion).
@@ -153,6 +188,7 @@ The same code builds for Windows; only the platform shell differs.
 | `STEPPER_CLICK_AT=x,y,z[,dx,dy]` | With capture: click where that model point (mm) lands, offset by dx, dy pixels. It does not depend on the window size, which makes it the reliable way to test line picking. |
 | `STEPPER_RCLICK=fx,fy` | With capture: open the right-click menu there. |
 | `STEPPER_VIEW=x,y,z` | With capture: look from that direction, as a view cube click does. |
+| `STEPPER_HIDE=name[,name…]` | With capture: hide the tree nodes with those names first (shows the ghosts). |
 | `STEPPER_EXPLODE=t[,x\|y\|z]` | With capture: explode by `t` (0–1), in all directions or along one axis. |
 | `STEPPER_BENCH=N` | Orbit for N frames on screen, then N frames offscreen (GPU-bound); print both. |
 

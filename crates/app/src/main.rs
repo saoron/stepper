@@ -1,4 +1,4 @@
-//! Stepper — a fast STEP / Parasolid viewer for macOS and Windows.
+//! Stepper — a fast STEP / Parasolid / DXF / glTF viewer for macOS and Windows.
 //!
 //! Architecture: winit window + wgpu (Metal / DirectX 12) renderer + egui
 //! overlay.
@@ -115,6 +115,9 @@ pub struct AppState {
     /// The open document is a flat drawing shown in plan view.
     plan_view: bool,
     ortho_before_plan: bool,
+    /// Show hidden objects as ghosts (in 3D; a drawing's hidden layers
+    /// stay gone).
+    pub ghosts: bool,
     /// At launch, hold the first frame briefly so a document delivered by the
     /// OS can start loading before the (blocking) first drawable acquire.
     startup_hold: Option<Instant>,
@@ -209,6 +212,7 @@ impl AppState {
             auto_fit: None,
             plan_view: false,
             ortho_before_plan: false,
+            ghosts: true,
             startup_hold: None,
         }
     }
@@ -234,9 +238,10 @@ impl AppState {
         let file = rfd::FileDialog::new()
             .set_title("Open CAD file")
             .add_filter(
-                "CAD (STEP, Parasolid, DXF)",
+                "CAD (STEP, Parasolid, DXF, GLB)",
                 &[
-                    "step", "stp", "STEP", "STP", "x_t", "X_T", "xmt_txt", "dxf", "DXF",
+                    "step", "stp", "STEP", "STP", "x_t", "X_T", "xmt_txt", "dxf", "DXF", "glb",
+                    "GLB",
                 ],
             )
             .add_filter("All files", &["*"])
@@ -299,6 +304,7 @@ impl AppState {
                     self.cam.set_view(View::Iso);
                 }
                 self.plan_view = plan;
+                self.sync_ghosts();
                 (self.style.background_top, self.style.background_bottom) = if plan {
                     (brand::PAPER_TOP, brand::PAPER_BOTTOM)
                 } else {
@@ -702,6 +708,16 @@ impl AppState {
         self.window.request_redraw();
     }
 
+    pub fn toggle_ghosts(&mut self) {
+        self.ghosts = !self.ghosts;
+        self.sync_ghosts();
+        self.window.request_redraw();
+    }
+
+    fn sync_ghosts(&mut self) {
+        self.style.ghosts = self.ghosts && !self.plan_view;
+    }
+
     fn on_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
         let cmd = self.modifiers.super_key() || self.modifiers.control_key();
         match key {
@@ -720,6 +736,7 @@ impl AppState {
                     self.cam.ortho = !self.cam.ortho;
                     self.window.request_redraw();
                 }
+                "g" | "G" => self.toggle_ghosts(),
                 "h" | "H" if self.modifiers.shift_key() => self.show_all(),
                 "h" | "H" => {
                     if let Some(n) = self.selected {
@@ -1041,6 +1058,18 @@ impl AppState {
             }) {
                 self.view_from(d);
             }
+            // STEPPER_HIDE=name[,name…] hides the tree nodes with those names.
+            if let Ok(v) = std::env::var("STEPPER_HIDE") {
+                let names: Vec<&str> = v.split(',').map(str::trim).collect();
+                let found: Vec<u32> = self.doc.as_ref().map_or(vec![], |d| {
+                    (0..d.scene.nodes.len() as u32)
+                        .filter(|&n| names.contains(&d.scene.nodes[n as usize].name.as_str()))
+                        .collect()
+                });
+                for n in found {
+                    self.set_hidden(n, true);
+                }
+            }
             // STEPPER_EXPLODE=amount[,x|y|z] explodes before the capture.
             if let Ok(v) = std::env::var("STEPPER_EXPLODE") {
                 let mut it = v.split(',');
@@ -1158,6 +1187,7 @@ impl AppState {
             ui::Action::ExplodeMode => self.update_explode(),
             ui::Action::Undo => self.undo_visibility(),
             ui::Action::Redo => self.redo_visibility(),
+            ui::Action::ToggleGhosts => self.toggle_ghosts(),
             ui::Action::CloseMenu => self.close_menu(),
             ui::Action::Quit => event_loop.exit(),
             ui::Action::Redraw => self.window.request_redraw(),

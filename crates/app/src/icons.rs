@@ -18,6 +18,7 @@ pub enum Icon {
     Undo,
     Redo,
     Explode,
+    Ghost,
 }
 
 /// Icon color when idle.
@@ -127,6 +128,25 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             };
             p.add(PathShape::line(arc(m(9.7), 9.65, 3.65, a0, a1), st));
             line(&[(m(9.7), 13.3), (m(7.0), 13.3)]);
+        }
+        Icon::Ghost => {
+            // A solid box with the dashed outline of a hidden one behind it.
+            for (a, b) in [
+                ((5.5f32, 1.5f32), (14.5f32, 1.5f32)),
+                ((14.5, 1.5), (14.5, 10.5)),
+                ((5.5, 1.5), (5.5, 5.5)),
+                ((10.5, 10.5), (14.5, 10.5)),
+            ] {
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len = (dx * dx + dy * dy).sqrt();
+                let n = (len / 2.25).round().max(1.0) as usize;
+                for k in (0..n).step_by(2) {
+                    let t0 = k as f32 / n as f32;
+                    let t1 = ((k + 1) as f32 / n as f32).min(1.0);
+                    line(&[(a.0 + dx * t0, a.1 + dy * t0), (a.0 + dx * t1, a.1 + dy * t1)]);
+                }
+            }
+            closed(&[(1.5, 5.5), (10.5, 5.5), (10.5, 14.5), (1.5, 14.5)]);
         }
         Icon::Explode => {
             closed(&[(6.0, 6.0), (10.0, 6.0), (10.0, 10.0), (6.0, 10.0)]);

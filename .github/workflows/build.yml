@@ -62,6 +62,8 @@ jobs:
           test -s windows.png
           STEPPER_CAPTURE=windows-dxf.png timeout 300 target/release/stepper.exe testdata/drawing.dxf
           test -s windows-dxf.png
+          STEPPER_CAPTURE=windows-glb.png timeout 300 target/release/stepper.exe testdata/assembly-meshopt.glb
+          test -s windows-glb.png
 
       - name: Upload the screenshots
         if: always()
@@ -154,6 +156,8 @@ jobs:
           test -s macos.png
           STEPPER_CAPTURE=macos-dxf.png perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/drawing.dxf
           test -s macos-dxf.png
+          STEPPER_CAPTURE=macos-glb.png perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/assembly-meshopt.glb
+          test -s macos-glb.png
 
       - name: Upload the screenshots
         if: always()
