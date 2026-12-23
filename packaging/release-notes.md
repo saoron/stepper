@@ -3,20 +3,22 @@
 
 ## What's new
 
-- **DXF drawings.** Open or drop `.dxf` files, ASCII or binary, from R12 on.
-  - Each layer is a tree entry you can hide, isolate or select, with its block references under it. Layers that are off or frozen in the file start hidden.
-  - Drawn: lines, arcs, circles, ellipses, splines and wide polylines; solid and pattern hatches; text and multi-line text; blocks with attributes and arrays; dimensions; 3D faces and meshes.
-  - A flat drawing opens from the top, in orthographic, on a light sheet.
-  - It is fast: a 16 MB board fabrication drawing (1.3M triangles) loads in about 50 ms.
-  - Not drawn yet: dashed linetypes (shown solid), lineweights, raster images and ACIS solids.
-- **Line picking.** A click within a few pixels of a line selects it.
-- **Framing.** The view refits when the window settles to its final size after opening a file, and wide models in orthographic are centred correctly.
+- **glTF (GLB) models.** Open or drop `.glb` files, as KiCad, Blender and many CAD and mesh tools export them.
+  - The node tree becomes the model tree. Nodes hidden in the file start hidden.
+  - Drawn: triangles and lines, material colours, vertex colours and transparency. Parts placed many times, including GPU-instanced ones, are shared.
+  - Meshopt-compressed files open, decoded in parallel. Draco-compressed files are refused with a message.
+  - Models are turned from glTF's metres and Y-up into millimetres and Z-up, like the other formats.
+  - A mesh has no CAD edges, so the Edges toggle draws its outlines: open borders, and sharp folds.
+  - It is fast: a 12.7 MB KiCad board export (1,162 parts) opens in about 30 ms.
+  - Not read yet: `.gltf` files with separate `.bin` files, textures, points, skins and animation.
+- **Hidden parts stay as ghosts.** A hidden part is drawn faint and see-through, brightest along its outline, so you can still see where it sits. Ghosts can't be clicked: clicks go to what is behind them. Press **G**, or the new toolbar button, to make hidden parts disappear completely instead. A drawing's hidden layers always disappear.
+- **Warnings in the status bar.** When a file has content Stepper skips, the status bar shows how many warnings there are. Hover them for the details.
 
 ## Install
 
 **macOS** (12 or later, Apple silicon or Intel): download **Stepper-{version}-macOS.dmg**, open it and drag Stepper to Applications. The app is signed with a Developer ID and notarized by Apple, so it opens without warnings.
 
-**Windows** (10 or 11, 64-bit): download **Stepper-{version}-Windows-x64.zip**, unzip it and run `Stepper.exe`. It is a single file with nothing to install. The exe is not code-signed yet, so SmartScreen may warn the first time: click **More info › Run anyway**. To open files by double-clicking them, right-click a `.step` (or `.dxf`) file, choose **Open with › Choose another app**, browse to `Stepper.exe` and tick **Always**.
+**Windows** (10 or 11, 64-bit): download **Stepper-{version}-Windows-x64.zip**, unzip it and run `Stepper.exe`. It is a single file with nothing to install. The exe is not code-signed yet, so SmartScreen may warn the first time: click **More info › Run anyway**. To open files by double-clicking them, right-click a `.step` (or `.dxf`, `.glb`) file, choose **Open with › Choose another app**, browse to `Stepper.exe` and tick **Always**.
 
 ## Downloads
 
