@@ -3,16 +3,12 @@
 
 ## What's new
 
-- **glTF (GLB) models.** Open or drop `.glb` files, as KiCad, Blender and many CAD and mesh tools export them.
-  - The node tree becomes the model tree. Nodes hidden in the file start hidden.
-  - Drawn: triangles and lines, material colours, vertex colours and transparency. Parts placed many times, including GPU-instanced ones, are shared.
-  - Meshopt-compressed files open, decoded in parallel. Draco-compressed files are refused with a message.
-  - Models are turned from glTF's metres and Y-up into millimetres and Z-up, like the other formats.
-  - A mesh has no CAD edges, so the Edges toggle draws its outlines: open borders, and sharp folds.
-  - It is fast: a 12.7 MB KiCad board export (1,162 parts) opens in about 30 ms.
-  - Not read yet: `.gltf` files with separate `.bin` files, textures, points, skins and animation.
-- **Hidden parts stay as ghosts.** A hidden part is drawn faint and see-through, brightest along its outline, so you can still see where it sits. Ghosts can't be clicked: clicks go to what is behind them. Press **G**, or the new toolbar button, to make hidden parts disappear completely instead. A drawing's hidden layers always disappear.
-- **Warnings in the status bar.** When a file has content Stepper skips, the status bar shows how many warnings there are. Hover them for the details.
+- **AI agents can use Stepper (MCP).** `stepper --mcp` runs the app as a Model Context Protocol server, without a window, so an agent can open STEP, Parasolid, DXF and GLB files and see them.
+  - `inspect` lists the assembly tree with ids, names, sizes and positions in millimetres, and searches names.
+  - `render` returns images: several views in one call, with parts hidden, isolated, highlighted, framed or exploded.
+  - `pick` names the part at a pixel of a render.
+  - Files stay loaded between calls: a 104 MB STEP assembly loads in about 200 ms, then two views render in about 50 ms.
+  - To add it to Claude Code on macOS: `claude mcp add --scope user stepper -- /Applications/Stepper.app/Contents/MacOS/stepper --mcp`. The README covers Windows and other clients.
 
 ## Install
 
