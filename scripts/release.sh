@@ -60,12 +60,8 @@ else
 fi
 codesign --verify --strict "$APP"
 
-STAGE=$(mktemp -d)
-cp -R "$APP" "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
 rm -f "dist/$NAME.dmg" "dist/$NAME.zip"
-hdiutil create -quiet -volname "Stepper $VERSION" -srcfolder "$STAGE" -ov -format UDZO "dist/$NAME.dmg"
-rm -rf "$STAGE"
+scripts/dmg.sh "$APP" "dist/$NAME.dmg"
 
 # Notarize the disk image; Apple's ticket then covers the app inside it too,
 # so both get it stapled (they open offline without a Gatekeeper prompt).
