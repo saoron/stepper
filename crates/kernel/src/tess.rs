@@ -1663,6 +1663,62 @@ mod tests {
         ]
     }
 
+    /// A tube is one face whose loop is seam, ring, seam, ring. Whichever
+    /// edge comes first (it decides which period the face is unrolled into),
+    /// the mesh must cover the whole wall.
+    #[test]
+    fn closed_nurbs_tube_from_any_first_edge() {
+        use crate::brep::{Edge, Loop};
+        use crate::nurbs::{NurbsCurve, NurbsSurface};
+        use crate::surface::NurbsSurf;
+        let xy = [(1., 0.), (1., 1.), (0., 1.), (-1., 1.), (-1., 0.), (-1., -1.), (0., -1.), (1., -1.), (1., 0.)];
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let w: Vec<f64> = (0..9).map(|i| if i % 2 == 0 { 1.0 } else { c }).collect();
+        let knots = vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.];
+        let len = 20.0;
+        let ring = |z: f64| xy.iter().map(|&(x, y)| DVec3::new(x, y, z)).collect::<Vec<_>>();
+        let circle = |z| crate::Curve::Nurbs(NurbsCurve::new(2, &ring(z), Some(&w), knots.clone()).unwrap());
+        // Many spans along the tube, as a routed cable has: a seam with many
+        // points is what tempts the triangulation to join it to itself.
+        let nv = 41;
+        let along = |p: DVec3| (0..nv).map(move |j| p + DVec3::Z * (len * j as f64 / (nv - 1) as f64));
+        let net: Vec<DVec3> = ring(0.0).into_iter().flat_map(along).collect();
+        let ws: Vec<f64> = w.iter().flat_map(|&w| vec![w; nv]).collect();
+        let mut kv: Vec<f64> = (0..nv).map(|j| j as f64).collect();
+        kv.insert(0, 0.0);
+        kv.push((nv - 1) as f64);
+        let seam: Vec<DVec3> = along(DVec3::X).collect();
+        let seam = crate::Curve::Nurbs(NurbsCurve::new(1, &seam, None, kv.clone()).unwrap());
+        let s = NurbsSurface::new(2, 1, 9, nv, &net, Some(&ws), knots.clone(), kv).unwrap();
+        // Bottom ring forward, seam up, top ring back, seam down.
+        let walk = [(0, true), (1, true), (2, false), (1, false)];
+        for start in 0..4 {
+            let mut edges = walk.to_vec();
+            edges.rotate_left(start);
+            let edge = |curve, v0, v1| Edge { curve: Some(curve), v0, v1, same_sense: true };
+            let brep = Brep {
+                vertices: vec![DVec3::X, DVec3::new(1.0, 0.0, len)],
+                curves: vec![circle(0.0), seam.clone(), circle(len)],
+                surfaces: vec![Surface::Nurbs(Box::new(NurbsSurf::new(s.clone())))],
+                edges: vec![edge(0, 0, 0), edge(1, 0, 1), edge(2, 1, 1)],
+                faces: vec![Face { surface: 0, same_sense: true, loops: vec![Loop { edges }], color: None }],
+                ..Default::default()
+            };
+            let (m, st) = tessellate(&brep, None, &TessOptions::default());
+            assert_eq!(st.failed_faces, 0, "start {start}: {:?}", st.first_errors);
+            let area: f64 = m
+                .indices
+                .chunks_exact(3)
+                .map(|t| {
+                    let v = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+                    0.5 * (v(t[1]) - v(t[0])).cross(v(t[2]) - v(t[0])).length()
+                })
+                .sum();
+            let want = std::f64::consts::TAU * len;
+            assert!((area / want - 1.0).abs() < 0.02, "start {start}: area {area}, want {want}");
+        }
+    }
+
     #[test]
     fn polygon_cdt_fills_polygon_exactly() {
         for (k, p) in shapes().iter().enumerate() {

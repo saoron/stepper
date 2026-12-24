@@ -508,14 +508,19 @@ impl Surface {
                     rmax = rmax.max((q - rv.axis.z * q.dot(rv.axis.z)).length());
                 }
                 let au = angle_step(rmax, tol, max_angle);
-                let lo = bbox.min.y.max(a);
-                let hi = bbox.max.y.min(b);
-                let vs: Vec<f64> = if hi > lo {
-                    let p = rv.profile.sample_params(lo, hi, tol, max_angle);
-                    p[1..p.len().saturating_sub(1)].to_vec()
-                } else {
-                    Vec::new()
-                };
+                let mut vs: Vec<f64> = Vec::new();
+                for shift in period_shifts(rv.profile_period, a, bbox.min.y, bbox.max.y) {
+                    let lo = (bbox.min.y - shift).max(a);
+                    let hi = (bbox.max.y - shift).min(b);
+                    if hi > lo {
+                        // The domain end between two turns is an interior line.
+                        if !vs.is_empty() {
+                            vs.push(lo + shift);
+                        }
+                        let p = rv.profile.sample_params(lo, hi, tol, max_angle);
+                        vs.extend(p[1..p.len().saturating_sub(1)].iter().map(|t| t + shift));
+                    }
+                }
                 // Straight profiles (cones/cylinders of revolution) need no v lines.
                 let vs = if matches!(rv.profile, Curve::Line { .. }) {
                     Vec::new()
@@ -524,7 +529,7 @@ impl Surface {
                 };
                 (lines(bbox.min.x, bbox.max.x, au), vs)
             }
-            Surface::Nurbs(n) => nurbs_grid(&n.s, bbox, tol, max_angle),
+            Surface::Nurbs(n) => nurbs_grid(n, bbox, tol, max_angle),
             Surface::Offset(o) => o.base.grid(bbox, tol, max_angle),
         }
     }
@@ -547,8 +552,71 @@ fn wrap_nurbs(n: &NurbsSurf, mut u: f64, mut v: f64) -> (f64, f64) {
     (u, v)
 }
 
+/// Offsets that repeat a domain starting at `a` over all of `lo..hi`.
+///
+/// On a closed surface a face may be unrolled outside the natural domain (a
+/// tube whose seam is walked upward first lies one period below it), and grid
+/// lines have to follow it there. Just 0 when the direction is not periodic.
+fn period_shifts(period: Option<f64>, a: f64, lo: f64, hi: f64) -> impl Iterator<Item = f64> {
+    let (first, last, p) = match period {
+        Some(p) if p > 0.0 && lo.is_finite() && hi.is_finite() => {
+            // A face spans about one period; the cap only guards against a
+            // runaway parameter.
+            let first = ((lo - a) / p).floor();
+            (first, ((hi - a) / p).floor().min(first + 8.0), p)
+        }
+        _ => (0.0, 0.0, 0.0),
+    };
+    (first as i64..=last as i64).map(move |k| k as f64 * p)
+}
+
+/// Most grid lines per direction on one NURBS face.
+const MAX_GRID_LINES: usize = 600;
+
+/// Drop crowded grid lines until at most `MAX_GRID_LINES` are left.
+///
+/// Goes by distance on the surface, not by count: knot spans can differ wildly
+/// in length (a routed cable: 80 tiny ones, then one for half its run), and
+/// keeping every nth line would starve the long ones.
+fn thin_lines(n: &NurbsSurf, bbox: &UvBox, dir_u: bool, lines: &mut Vec<f64>) {
+    const ACROSS: usize = 4;
+    let row = |t: f64| -> [DVec3; ACROSS] {
+        std::array::from_fn(|k| {
+            let f = (k as f64 + 0.5) / ACROSS as f64;
+            let q = bbox.min.lerp(bbox.max, f);
+            let (u, v) = if dir_u { wrap_nurbs(n, t, q.y) } else { wrap_nurbs(n, q.x, t) };
+            n.s.eval(u, v)
+        })
+    };
+    // Distance along the surface from the first line to each line.
+    let mut prev = row(lines[0]);
+    let mut total = 0.0;
+    let along: Vec<f64> = lines
+        .iter()
+        .map(|&t| {
+            let r = row(t);
+            total += r.iter().zip(&prev).map(|(a, b)| a.distance(*b)).fold(0.0, f64::max);
+            prev = r;
+            total
+        })
+        .collect();
+    let gap = total / (MAX_GRID_LINES - 1) as f64;
+    let mut next = 0.0;
+    let mut i = 0;
+    lines.retain(|_| {
+        let keep = along[i] >= next;
+        if keep {
+            next = along[i] + gap;
+        }
+        i += 1;
+        keep
+    });
+    lines.truncate(MAX_GRID_LINES);
+}
+
 /// Per-span subdivision from control-net second differences (NURBS Book bound).
-fn nurbs_grid(s: &NurbsSurface, bbox: &UvBox, tol: f64, max_angle: f64) -> (Vec<f64>, Vec<f64>) {
+fn nurbs_grid(n: &NurbsSurf, bbox: &UvBox, tol: f64, max_angle: f64) -> (Vec<f64>, Vec<f64>) {
+    let s = &n.s;
     let count = |dir_u: bool| -> usize {
         let (p, n_main, n_other) = if dir_u {
             (s.degree_u, s.nu, s.nv)
@@ -586,18 +654,21 @@ fn nurbs_grid(s: &NurbsSurface, bbox: &UvBox, tol: f64, max_angle: f64) -> (Vec<
     let mk = |dir_u: bool, lo: f64, hi: f64| -> Vec<f64> {
         let per = count(dir_u);
         let bps = s.breakpoints(dir_u);
+        let (a, b) = (bps[0], bps[bps.len() - 1]);
+        let closed = if dir_u { n.closed_u } else { n.closed_v };
         let mut out = Vec::new();
-        for w in bps.windows(2) {
-            for k in 0..per {
-                let t = w[0] + (w[1] - w[0]) * k as f64 / per as f64;
-                if t > lo && t < hi {
-                    out.push(t);
+        for shift in period_shifts(closed.then_some(b - a), a, lo, hi) {
+            for w in bps.windows(2) {
+                for k in 0..per {
+                    let t = w[0] + (w[1] - w[0]) * k as f64 / per as f64 + shift;
+                    if t > lo && t < hi {
+                        out.push(t);
+                    }
                 }
             }
         }
-        if out.len() > 600 {
-            let step = out.len() / 600 + 1;
-            out = out.into_iter().step_by(step).collect();
+        if out.len() > MAX_GRID_LINES {
+            thin_lines(n, bbox, dir_u, &mut out);
         }
         out
     };
@@ -873,5 +944,100 @@ impl<'a> Projector<'a> {
             }
         }
         (uv, err, (su, sv))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nurbs::NurbsCurve;
+
+    /// Closed rational quadratic circle of radius 1 in the plane `at` maps
+    /// (x, y) to: control points, weights, knots on 0..4.
+    fn circle(at: impl Fn(f64, f64) -> DVec3) -> (Vec<DVec3>, Vec<f64>, Vec<f64>) {
+        let xy = [(1., 0.), (1., 1.), (0., 1.), (-1., 1.), (-1., 0.), (-1., -1.), (0., -1.), (1., -1.), (1., 0.)];
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        (
+            xy.iter().map(|&(x, y)| at(x, y)).collect(),
+            (0..9).map(|i| if i % 2 == 0 { 1.0 } else { w }).collect(),
+            vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
+        )
+    }
+
+    /// Grid lines over `lo..hi` must be the ones over the natural domain,
+    /// moved by whole periods.
+    fn check_shifted(lines: impl Fn(f64, f64) -> Vec<f64>, period: f64) {
+        let home = lines(0.0, period);
+        assert!(home.len() >= 8, "{home:?}");
+        for k in [-2.0, -1.0, 1.0] {
+            let moved = lines(k * period, (k + 1.0) * period);
+            assert_eq!(moved.len(), home.len(), "period {k}");
+            for (m, h) in moved.iter().zip(&home) {
+                assert!((m - h - k * period).abs() < 1e-9);
+            }
+        }
+        // Straddling the domain start: increasing, both sides covered.
+        let mid = lines(-0.5 * period, 0.5 * period);
+        assert!(mid.windows(2).all(|w| w[0] < w[1]), "{mid:?}");
+        assert!(mid.iter().any(|&t| t < 0.0) && mid.iter().any(|&t| t > 0.0));
+        assert!(mid.iter().any(|&t| t.abs() < 1e-9), "{mid:?}");
+    }
+
+    #[test]
+    fn nurbs_grid_follows_the_period() {
+        let (ring, w, knots) = circle(|x, y| DVec3::new(x, y, 0.0));
+        let pts: Vec<DVec3> = ring.iter().flat_map(|&p| [p, p + DVec3::Z * 5.0]).collect();
+        let ws: Vec<f64> = w.iter().flat_map(|&w| [w, w]).collect();
+        let s = NurbsSurface::new(2, 1, 9, 2, &pts, Some(&ws), knots, vec![0., 0., 1., 1.]).unwrap();
+        let surf = Surface::Nurbs(Box::new(NurbsSurf::new(s)));
+        assert_eq!(surf.period_u(), Some(4.0));
+        check_shifted(
+            |lo, hi| {
+                let b = UvBox { min: DVec2::new(lo, 0.0), max: DVec2::new(hi, 1.0) };
+                surf.grid(&b, 0.01, 0.35).0
+            },
+            4.0,
+        );
+    }
+
+    /// Half of a coil in 100 tiny spans, the other half in a single one: going
+    /// over the line budget must not leave the long span bare.
+    #[test]
+    fn nurbs_grid_over_budget_keeps_long_spans() {
+        let spans = 100;
+        let p = 11;
+        let mut kv = vec![0.0; p + 1];
+        kv.extend((1..=spans).map(|i| 0.5 * i as f64 / spans as f64));
+        kv.extend(vec![1.0; p + 1]);
+        let nv = kv.len() - p - 1;
+        // Control points at the Greville abscissae follow the coil.
+        let at = |j: usize| {
+            let t = kv[j + 1..=j + p].iter().sum::<f64>() / p as f64;
+            let (s, c) = (t * 4.0 * TAU).sin_cos();
+            DVec3::new(30.0 * c, 30.0 * s, 40.0 * t)
+        };
+        let pts: Vec<DVec3> = [0.0, 1.0].iter().flat_map(|&z| (0..nv).map(move |j| at(j) + DVec3::Z * z)).collect();
+        let s = NurbsSurface::new(1, p, 2, nv, &pts, None, vec![0., 0., 1., 1.], kv.clone()).unwrap();
+        let b = UvBox { min: DVec2::ZERO, max: DVec2::ONE };
+        let (_, vs) = nurbs_grid(&NurbsSurf::new(s), &b, 0.001, 0.35);
+        assert!(vs.len() <= MAX_GRID_LINES, "{}", vs.len());
+        let long = vs.iter().filter(|&&v| v > 0.5).count();
+        assert!(long >= 20, "{long} of {} lines in the long span", vs.len());
+    }
+
+    #[test]
+    fn revolution_grid_follows_the_profile_period() {
+        let (pts, w, knots) = circle(|x, y| DVec3::new(5.0 + x, 0.0, y));
+        let profile = Curve::Nurbs(NurbsCurve::new(2, &pts, Some(&w), knots).unwrap());
+        let axis = Frame::new(DVec3::ZERO, DVec3::Z, Some(DVec3::X));
+        let surf = Surface::Revolution(Box::new(Revolution::new(profile, axis)));
+        assert_eq!(surf.period_v(), Some(4.0));
+        check_shifted(
+            |lo, hi| {
+                let b = UvBox { min: DVec2::new(0.0, lo), max: DVec2::new(1.0, hi) };
+                surf.grid(&b, 0.01, 0.35).1
+            },
+            4.0,
+        );
     }
 }
