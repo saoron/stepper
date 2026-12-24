@@ -26,7 +26,7 @@ const TOOLS: &str = r#"[
 {
 "name": "inspect",
 "title": "Inspect a CAD file",
-"description": "Load a STEP (.step, .stp), Parasolid (.x_t), DXF (.dxf) or binary glTF (.glb) file and describe it: format, counts, overall size, warnings, and the assembly tree with each node's id, name, instance count and bounding box. Units are millimetres, Z up. Files stay loaded, so repeat calls are instant; a file changed on disk is reloaded. For a big tree, list one branch with node and depth, or search names with filter. Node ids and names are the selectors render and pick take.",
+"description": "Load a STEP (.step, .stp), Parasolid (.x_t), DXF (.dxf), binary glTF (.glb) or STL (.stl) file and describe it: format, counts, overall size, warnings, and the assembly tree with each node's id, name, instance count and bounding box. Units are millimetres, Z up. Files stay loaded, so repeat calls are instant; a file changed on disk is reloaded. For a big tree, list one branch with node and depth, or search names with filter. Node ids and names are the selectors render and pick take.",
 "inputSchema": {
 "type": "object",
 "properties": {
@@ -44,7 +44,7 @@ const TOOLS: &str = r#"[
 {
 "name": "render",
 "title": "Render views of a CAD file",
-"description": "Render a CAD file (STEP, Parasolid, DXF or GLB) to PNG images the way Stepper's viewer draws it: shaded, with edges, millimetres, Z up, an X/Y/Z triad in the lower-left corner. Each view is fitted to what is shown, or to frame. Hidden parts stay as faint see-through ghosts unless ghosts is false; parts the file itself hides start hidden. Selectors (show_only, show, hide, highlight, frame) are node ids from inspect, or names: case-insensitive, the whole name, with * and ? as wildcards. Ask for several views at once with views. The text result gives each image's view direction and screen axes, and lists selectors that matched nothing. Use pick afterwards to name what is at a pixel.",
+"description": "Render a CAD file (STEP, Parasolid, DXF, GLB or STL) to PNG images the way Stepper's viewer draws it: shaded, with edges, millimetres, Z up, an X/Y/Z triad in the lower-left corner. Each view is fitted to what is shown, or to frame. Hidden parts stay as faint see-through ghosts unless ghosts is false; parts the file itself hides start hidden. Selectors (show_only, show, hide, highlight, frame) are node ids from inspect, or names: case-insensitive, the whole name, with * and ? as wildcards. Ask for several views at once with views. The text result gives each image's view direction and screen axes, and lists selectors that matched nothing. Use pick afterwards to name what is at a pixel.",
 "inputSchema": {
 "type": "object",
 "properties": {
@@ -594,7 +594,7 @@ impl Args<'_, '_> {
         let v = self.get("file").or_else(|| self.get("path"));
         match v.and_then(|v| v.as_str()) {
             Some(s) if !s.trim().is_empty() => Ok(s.into_owned()),
-            _ => Err("file is required: the path of a STEP, Parasolid, DXF or GLB file".into()),
+            _ => Err("file is required: the path of a STEP, Parasolid, DXF, GLB or STL file".into()),
         }
     }
 

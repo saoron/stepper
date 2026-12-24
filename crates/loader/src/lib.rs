@@ -78,6 +78,7 @@ pub enum Format {
     Parasolid,
     Dxf,
     Gltf,
+    Stl,
 }
 
 pub fn detect(buf: &[u8], path: Option<&Path>) -> Option<Format> {
@@ -93,12 +94,16 @@ pub fn detect(buf: &[u8], path: Option<&Path>) -> Option<Format> {
     if stepper_gltf::is_glb(buf) {
         return Some(Format::Gltf);
     }
+    if stepper_stl::is_stl(buf) {
+        return Some(Format::Stl);
+    }
     let ext = path?.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "step" | "stp" | "p21" => Some(Format::Step),
         "x_t" | "xmt_txt" => Some(Format::Parasolid),
         "dxf" => Some(Format::Dxf),
         "glb" => Some(Format::Gltf),
+        "stl" => Some(Format::Stl),
         _ => None,
     }
 }
@@ -119,7 +124,7 @@ pub fn load_path(path: &Path, opts: &TessOptions) -> Result<Scene, String> {
 pub fn load_bytes(buf: &[u8], path: Option<&Path>, opts: &TessOptions) -> Result<Scene, String> {
     let t0 = Instant::now();
     let fmt = detect(buf, path)
-        .ok_or("unrecognized file format (expected STEP, Parasolid X_T, DXF or GLB)")?;
+        .ok_or("unrecognized file format (expected STEP, Parasolid X_T, DXF, GLB or STL)")?;
     let mut stats = LoadStats {
         bytes: buf.len(),
         ..Default::default()
@@ -159,6 +164,15 @@ pub fn load_bytes(buf: &[u8], path: Option<&Path>, opts: &TessOptions) -> Result
             let name = stem().unwrap_or_else(|| "Model".into());
             let a = stepper_gltf::read(buf, &name)?;
             let mut scene = gltf_scene(a, &mut stats);
+            stats.total = t0.elapsed();
+            scene.stats = stats;
+            return Ok(scene);
+        }
+        Format::Stl => {
+            stats.format = "STL";
+            let name = stem().unwrap_or_else(|| "Model".into());
+            let s = stepper_stl::read(buf)?;
+            let mut scene = stl_scene(s, name, &mut stats);
             stats.total = t0.elapsed();
             scene.stats = stats;
             return Ok(scene);
@@ -325,6 +339,43 @@ fn gltf_scene(a: stepper_gltf::Asset, stats: &mut LoadStats) -> Scene {
         })
         .collect();
     placed_scene(a.meshes, a.roots, nodes, 1.0, stats)
+}
+
+/// An STL file as a scene, its units taken as mm. A single solid is one node
+/// named after the file (solid names are mostly the exporter's); several get
+/// a node each, under one for the file.
+fn stl_scene(s: stepper_stl::Stl, name: String, stats: &mut LoadStats) -> Scene {
+    stats.parse = s.parse;
+    stats.build = s.build;
+    stats.entities = s.triangles;
+    stats.warnings.extend(s.warnings);
+    let count = s.solids.len() as u32;
+    let single = count == 1;
+    let mut nodes = vec![Placed {
+        name,
+        parent: None,
+        children: if single { vec![] } else { (1..=count).collect() },
+        instances: if single { vec![(0, DMat4::IDENTITY)] } else { vec![] },
+        hidden: false,
+    }];
+    let mut meshes = Vec::with_capacity(s.solids.len());
+    for (i, solid) in s.solids.into_iter().enumerate() {
+        meshes.push(solid.mesh);
+        if !single {
+            nodes.push(Placed {
+                name: if solid.name.is_empty() {
+                    format!("Solid {}", i + 1)
+                } else {
+                    solid.name
+                },
+                parent: Some(0),
+                children: vec![],
+                instances: vec![(i as u32, DMat4::IDENTITY)],
+                hidden: false,
+            });
+        }
+    }
+    placed_scene(meshes, vec![0], nodes, 1.0, stats)
 }
 
 fn placed_scene(

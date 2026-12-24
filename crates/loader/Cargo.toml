@@ -11,6 +11,7 @@ stepper-step.workspace = true
 stepper-xt.workspace = true
 stepper-dxf.workspace = true
 stepper-gltf.workspace = true
+stepper-stl.workspace = true
 rayon.workspace = true
 memmap2.workspace = true
 

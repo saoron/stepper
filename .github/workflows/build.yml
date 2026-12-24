@@ -64,6 +64,8 @@ jobs:
           test -s windows-dxf.png
           STEPPER_CAPTURE=windows-glb.png timeout 300 target/release/stepper.exe testdata/assembly-meshopt.glb
           test -s windows-glb.png
+          STEPPER_CAPTURE=windows-stl.png timeout 300 target/release/stepper.exe testdata/solids-binary.stl
+          test -s windows-stl.png
           scripts/mcp-smoke.sh "timeout 300 target/release/stepper.exe" windows-mcp
 
       - name: Upload the screenshots
@@ -159,6 +161,8 @@ jobs:
           test -s macos-dxf.png
           STEPPER_CAPTURE=macos-glb.png perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/assembly-meshopt.glb
           test -s macos-glb.png
+          STEPPER_CAPTURE=macos-stl.png perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/solids-binary.stl
+          test -s macos-stl.png
           scripts/mcp-smoke.sh "perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper" macos-mcp
 
       - name: Upload the screenshots

@@ -2,6 +2,7 @@
 
 pub mod brep;
 pub mod curve;
+pub mod edges;
 pub mod mesh;
 pub mod nurbs;
 pub mod surface;

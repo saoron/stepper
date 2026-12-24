@@ -2,7 +2,7 @@
 
 # Stepper
 
-A very fast 3D viewer for macOS and Windows: open or drop a **STEP** (`.step`, `.stp`), **Parasolid** (`.x_t`) or **glTF binary** (`.glb`) model, or a **DXF** drawing (`.dxf`), and see it in 3D. It is written in Rust, from the parser to the renderer (Metal on macOS, DirectX 12 on Windows).
+A very fast 3D viewer for macOS and Windows: open or drop a **STEP** (`.step`, `.stp`), **Parasolid** (`.x_t`), **glTF binary** (`.glb`) or **STL** (`.stl`) model, or a **DXF** drawing (`.dxf`), and see it in 3D. It is written in Rust, from the parser to the renderer (Metal on macOS, DirectX 12 on Windows).
 
 ## Install
 
@@ -34,7 +34,7 @@ On Windows itself, `cargo build --release -p stepper` works with the usual MSVC 
 
 ### Releases
 
-GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Windows and macOS. It renders `testdata/stairs.step`, `testdata/drawing.dxf` and `testdata/assembly-meshopt.glb`, in the window and through `stepper --mcp`, and keeps the screenshots. Pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` also signs and notarizes the macOS app with the Developer ID in the repository secrets, then publishes a release with the DMG, the macOS zip and the Windows zip. `scripts/release.sh` does the same on a Mac (see the comments at its top for the signing settings).
+GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Windows and macOS. It renders `testdata/stairs.step`, `testdata/drawing.dxf`, `testdata/assembly-meshopt.glb` and `testdata/solids-binary.stl` in the window, and the GLB through `stepper --mcp`, and keeps the screenshots. Pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` also signs and notarizes the macOS app with the Developer ID in the repository secrets, then publishes a release with the DMG, the macOS zip and the Windows zip. `scripts/release.sh` does the same on a Mac (see the comments at its top for the signing settings).
 
 ## Using it
 
@@ -96,6 +96,15 @@ Hidden parts stay in view as faint, see-through ghosts, most visible along their
 - **Edges:** a mesh has no B-rep edges, so the Edges toggle draws feature edges: open borders, and creases where the shading normal turns by more than about 8° (30° for meshes without normals).
 - **Not drawn:** textures, points, skins, morph targets and animation. Draco-compressed files are refused with a message. `stepper-bench -v file.glb` lists what was skipped.
 
+### STL models
+
+- **Files:** ASCII and binary. The kind is told from the content, so a binary file whose header starts with `solid` opens too.
+- **Units and axes:** STL records neither, so the numbers are taken as millimetres, Z-up.
+- **Tree:** one node named after the file. An ASCII file with several solids gets a node for each.
+- **Drawn:** triangles, shaded flat. Facet colours in binary files are read in the Materialise Magics and VisCAM / SolidView layouts.
+- **Edges:** feature edges, as for glTF: open borders, and creases of more than about 30°.
+- **Damaged files:** facets that cannot be read are skipped, and a binary file that is cut short shows what it has. `stepper-bench -v file.stl` lists the warnings.
+
 ## AI agents (MCP)
 
 `stepper --mcp` runs Stepper as a [Model Context Protocol](https://modelcontextprotocol.io) server on stdio, without a window. An AI agent can then open, inspect and render CAD files with Stepper's own loaders and renderer, and see the images. Files stay loaded and the GPU stays set up between calls, so after the first load of a file a call takes milliseconds.
@@ -134,11 +143,12 @@ The server reads only the files it is asked for, and writes only `save_to` image
 
 | Crate | What |
 |---|---|
-| `crates/kernel` | B-rep IR, NURBS, curves and surfaces, tessellator |
+| `crates/kernel` | B-rep IR, NURBS, curves and surfaces, tessellator, feature edges of meshes |
 | `crates/step` | parallel STEP (AP203/214/242) reader |
 | `crates/xt` | Parasolid XT text reader |
 | `crates/dxf` | DXF reader (ASCII and binary) and drawing builder: layers, blocks, hatches, text |
-| `crates/gltf` | GLB reader: node tree, materials, meshopt decoding, feature edges |
+| `crates/gltf` | GLB reader: node tree, materials, meshopt decoding |
+| `crates/stl` | STL reader (ASCII and binary): solids, facet colours |
 | `crates/loader` | format detection, tessellation, scene flattening |
 | `crates/app` | the viewer (winit + wgpu on Metal / DirectX 12 + egui), and its MCP server (`stepper --mcp`) |
 | `crates/cli` | `stepper-bench` headless loader and benchmark |

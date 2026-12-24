@@ -22,7 +22,7 @@ const MODERN: &[&str] = &["2026-07-28"];
 const LEGACY: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 
-const INSTRUCTIONS: &str = "Stepper opens STEP (.step, .stp), Parasolid (.x_t), DXF (.dxf) and binary glTF (.glb) files. \
+const INSTRUCTIONS: &str = "Stepper opens STEP (.step, .stp), Parasolid (.x_t), DXF (.dxf), binary glTF (.glb) and STL (.stl) files. \
 Call inspect first for the assembly tree, node ids and sizes; render to look at the model (several views in one call with views; \
 isolate parts with show_only, find one with highlight and frame); pick to name the part at a pixel of a render. \
 Units are millimetres, Z up. Loaded files stay in memory, so repeat calls on a file are fast.";

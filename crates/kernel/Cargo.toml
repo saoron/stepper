@@ -9,3 +9,4 @@ description = "B-rep geometry, NURBS evaluation and fast parallel tessellation"
 glam.workspace = true
 rayon.workspace = true
 spade.workspace = true
+rustc-hash = "2"

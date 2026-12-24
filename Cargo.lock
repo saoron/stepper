@@ -2825,6 +2825,7 @@ version = "0.6.1"
 dependencies = [
  "glam",
  "rayon",
+ "rustc-hash 2.1.5",
  "spade",
 ]
 
@@ -2839,6 +2840,7 @@ dependencies = [
  "stepper-gltf",
  "stepper-kernel",
  "stepper-step",
+ "stepper-stl",
  "stepper-xt",
 ]
 
@@ -2850,6 +2852,15 @@ dependencies = [
  "memmap2",
  "rayon",
  "rustc-hash 2.1.5",
+ "stepper-kernel",
+]
+
+[[package]]
+name = "stepper-stl"
+version = "0.6.1"
+dependencies = [
+ "memchr",
+ "rayon",
  "stepper-kernel",
 ]
 

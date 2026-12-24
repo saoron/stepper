@@ -469,7 +469,7 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                 } else if let Some(doc) = &app.doc {
                     let s = &doc.scene.stats;
                     ui.label(weak(format!("{} {:.1} MB", s.format, s.bytes as f64 / 1e6)));
-                    // Mesh formats (DXF, glTF) have no B-rep faces to tessellate.
+                    // Mesh formats (DXF, glTF, STL) have no B-rep faces to tessellate.
                     let brep = s.tess.faces > 0;
                     let tess = if brep { format!(" · tessellate {}", ms(s.tessellate)) } else { String::new() };
                     ui.label(weak(format!(
@@ -809,7 +809,7 @@ fn welcome(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                     ui.label(theme::heading("What would you like to open?", 25.0));
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(keys("STEP, Parasolid (.x_t), DXF or GLB.\nYou can also drop a file here, or press ⌘O."))
+                        RichText::new(keys("STEP, Parasolid (.x_t), DXF, GLB or STL.\nYou can also drop a file here, or press ⌘O."))
                             .size(14.0)
                             .color(theme::MUTED),
                     );

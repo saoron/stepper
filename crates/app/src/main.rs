@@ -1,4 +1,4 @@
-//! Stepper — a fast STEP / Parasolid / DXF / glTF viewer for macOS and Windows.
+//! Stepper — a fast STEP / Parasolid / DXF / glTF / STL viewer for macOS and Windows.
 //!
 //! Architecture: winit window + wgpu (Metal / DirectX 12) renderer + egui
 //! overlay.
@@ -279,10 +279,10 @@ impl AppState {
         let file = rfd::FileDialog::new()
             .set_title("Open CAD file")
             .add_filter(
-                "CAD (STEP, Parasolid, DXF, GLB)",
+                "CAD (STEP, Parasolid, DXF, GLB, STL)",
                 &[
                     "step", "stp", "STEP", "STP", "x_t", "X_T", "xmt_txt", "dxf", "DXF", "glb",
-                    "GLB",
+                    "GLB", "stl", "STL",
                 ],
             )
             .add_filter("All files", &["*"])

@@ -17,7 +17,6 @@
 //!   and morph targets are not drawn.
 
 mod accessor;
-mod edges;
 pub mod json;
 pub mod meshopt;
 
@@ -27,6 +26,7 @@ use json::Value;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
+use stepper_kernel::edges::feature_edges;
 use stepper_kernel::mesh::pack_rgba;
 use stepper_kernel::{Mesh, TessOptions};
 
@@ -289,7 +289,7 @@ fn build_mesh(m: &Value, acc: &Accessors, materials: &[Material]) -> (Mesh, Vec<
     }
     if !mesh.indices.is_empty() {
         let any_computed = computed.iter().any(|&c| c);
-        mesh.lines = edges::feature_edges(
+        mesh.lines = feature_edges(
             &mesh.positions,
             &mesh.normals,
             &mesh.indices,

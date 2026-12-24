@@ -48,7 +48,7 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
 
 DXF takes a shorter path. `crates/dxf` reads the file and builds meshes directly: a drawing has no B-rep and no faces to tessellate. The loader turns its layers and block references into the same `Scene`.
 
-glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node tree, and the loader places the tree into the `Scene`.
+glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node tree, and the loader places the tree into the `Scene`. STL does the same through `crates/stl`.
 
 - **STEP reader.**
   - The file is memory-mapped and the DATA section is split into chunks at record boundaries.
@@ -114,6 +114,11 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
   - **Axes and tree.**
     - glTF is in metres and Y-up. The root transform scales by 1000 and turns +Y into +Z.
     - The tree comes from the default scene. The walk is iterative, with a guard against cycles. Several scene roots get one root above them, named after the scene or the file.
+- **STL reader.**
+  - A file is binary unless it opens with `solid`, goes on to a `facet` or `endsolid`, and has no NUL byte in its first 4 KB. `solid` alone does not decide: many binary headers start with it.
+  - ASCII text is cut after `endfacet` lines into pieces of about 1 MB, parsed in parallel and joined in order. Binary records are read in parallel.
+  - Normals are computed from the vertices, since stored ones are often zero or wrong. Each triangle gets its own corners, so shading is flat.
+  - Feature edges come from the same code as glTF's (`crates/kernel/src/edges.rs`), with the 30° limit for computed normals.
 - **Renderer.**
   - A part used once is transformed to world space and merged into one big draw. A part used two or more times is GPU-instanced, so 1,155 instances cost 149 draws.
   - Vertices are 28 bytes: position f32×3, normal snorm16×4, colour RGBA8, object id.
