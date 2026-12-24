@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/kernel", "crates/step", "crates/xt", "crates/dxf", "crates/gltf", "crates/stl", "crates/loader", "crates/app", "crates/cli"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
