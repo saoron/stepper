@@ -3,13 +3,7 @@
 
 ## What's new
 
-- **A new look.** White cards float over a pale sky, with clearer headings and one blue for whatever is active.
-  - The empty window asks what you would like to open, with an **Open a file** button.
-  - The assembly tree has a proper search field.
-- **Hidden parts are easier to see.** Their see-through outlines are drawn stronger.
-- **Install MCP** shows an icon for each AI agent.
-- **macOS:** the disk image opens as a "Drag Stepper to Applications" window.
-- **Fixed:** selecting a part in a long assembly now scrolls the tree all the way to it.
+- **Fixed: cables and other swept tubes could be missing.** Some tubes with a closed spline surface were drawn only as small cones at their ends, or pinched along part of their length. They are now drawn whole. This affected STEP and Parasolid files, and other closed spline surfaces too.
 
 ## Install
 
