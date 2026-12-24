@@ -806,6 +806,8 @@ fn mcp_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
         for row in panel.agents.iter().filter(|r| r.status != Status::Absent) {
             any = true;
             ui.horizontal(|ui| {
+                icons::agent_tile(ui, row.agent, 24.0);
+                ui.add_space(4.0);
                 ui.label(RichText::new(row.agent.name()).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if row.busy {

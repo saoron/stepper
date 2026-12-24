@@ -271,3 +271,58 @@ pub fn segmented<T: Copy + PartialEq>(
     }
     changed
 }
+
+/// A colored tile for an AI agent in the "Install MCP" window: simple marks
+/// drawn here, on the same 16-unit grid, not the products' logo files.
+pub fn agent_tile(ui: &mut egui::Ui, agent: crate::mcp::install::Agent, size: f32) {
+    use crate::mcp::install::Agent;
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    let p = ui.painter();
+    let s = size / 16.0;
+    let at = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let clay = Color32::from_rgb(0xd9, 0x77, 0x57);
+    let (fill, ink) = match agent {
+        Agent::ClaudeCode => (Color32::from_rgb(0x2a, 0x27, 0x25), clay),
+        Agent::ClaudeDesktop => (clay, Color32::WHITE),
+        Agent::Codex => (Color32::from_rgb(0x10, 0x14, 0x1c), Color32::WHITE),
+        Agent::Cursor => (Color32::from_rgb(0xe4, 0xe7, 0xec), Color32::from_rgb(0x1c, 0x1f, 0x26)),
+    };
+    p.rect_filled(rect, 3.6 * s, fill);
+    let st = Stroke::new(1.3 * s, ink);
+    let line = |pts: &[(f32, f32)]| {
+        p.add(PathShape::line(pts.iter().map(|&(x, y)| at(x, y)).collect(), st));
+    };
+    match agent {
+        // A terminal prompt.
+        Agent::ClaudeCode => {
+            line(&[(4.25, 5.0), (7.25, 8.0), (4.25, 11.0)]);
+            line(&[(8.5, 11.0), (12.0, 11.0)]);
+        }
+        // A burst of rays.
+        Agent::ClaudeDesktop => {
+            for k in 0..5 {
+                let (y, x) = (k as f32 * std::f32::consts::PI / 5.0 + 0.3).sin_cos();
+                line(&[(8.0 - 4.75 * x, 8.0 - 4.75 * y), (8.0 + 4.75 * x, 8.0 + 4.75 * y)]);
+            }
+        }
+        // Code brackets.
+        Agent::Codex => {
+            line(&[(5.75, 5.0), (3.0, 8.0), (5.75, 11.0)]);
+            line(&[(10.25, 5.0), (13.0, 8.0), (10.25, 11.0)]);
+            line(&[(8.9, 4.5), (7.1, 11.5)]);
+        }
+        // An arrow pointer.
+        Agent::Cursor => {
+            p.add(PathShape::convex_polygon(
+                vec![at(4.5, 3.0), at(12.5, 8.4), at(8.6, 9.0)],
+                ink,
+                Stroke::NONE,
+            ));
+            p.add(PathShape::convex_polygon(
+                vec![at(4.5, 3.0), at(8.6, 9.0), at(6.0, 12.6)],
+                ink,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
