@@ -38,6 +38,8 @@ pub enum UserEvent {
     LaunchedEmpty,
     /// A load finished; its outcome is waiting in `LOADS`.
     Loaded,
+    /// An "Install MCP" finished; see `mcp::install::take_done`.
+    McpInstalled,
 }
 
 pub struct LoadOutcome {
@@ -1072,6 +1074,10 @@ impl AppState {
                     self.set_hidden(n, true);
                 }
             }
+            // STEPPER_PANEL=mcp opens the "Install MCP" window.
+            if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "mcp") {
+                self.ui.mcp = Some(ui::McpPanel::new());
+            }
             // STEPPER_EXPLODE=amount[,x|y|z] explodes before the capture.
             if let Ok(v) = std::env::var("STEPPER_EXPLODE") {
                 let mut it = v.split(',');
@@ -1168,6 +1174,32 @@ impl AppState {
         let _ = event_loop;
     }
 
+    fn install_mcp(&mut self, agent: mcp::install::Agent) {
+        if let Some(p) = &mut self.ui.mcp {
+            for r in p.agents.iter_mut().filter(|r| r.agent == agent) {
+                r.busy = true;
+                r.result = None;
+            }
+        }
+        mcp::install::start(agent, || {
+            let _ = PROXY.wait().send_event(UserEvent::McpInstalled);
+        });
+        self.window.request_redraw();
+    }
+
+    fn mcp_installed(&mut self) {
+        for (agent, result) in mcp::install::take_done() {
+            if let Some(p) = &mut self.ui.mcp {
+                for r in p.agents.iter_mut().filter(|r| r.agent == agent) {
+                    r.busy = false;
+                    r.status = agent.status();
+                    r.result = Some(result.clone());
+                }
+            }
+        }
+        self.window.request_redraw();
+    }
+
     fn apply(&mut self, a: ui::Action, event_loop: &ActiveEventLoop) {
         match a {
             ui::Action::Open => self.open_dialog(),
@@ -1191,6 +1223,11 @@ impl AppState {
             ui::Action::Redo => self.redo_visibility(),
             ui::Action::ToggleGhosts => self.toggle_ghosts(),
             ui::Action::CloseMenu => self.close_menu(),
+            ui::Action::OpenMcp => {
+                self.ui.mcp = Some(ui::McpPanel::new());
+                self.window.request_redraw();
+            }
+            ui::Action::InstallMcp(agent) => self.install_mcp(agent),
             ui::Action::Quit => event_loop.exit(),
             ui::Action::Redraw => self.window.request_redraw(),
         }
@@ -1218,6 +1255,8 @@ impl ApplicationHandler<UserEvent> for App {
                 trace("loaded event");
                 s.take_loads();
             }
+            (UserEvent::McpInstalled, Some(s)) => s.mcp_installed(),
+            (UserEvent::McpInstalled, None) => {}
             (UserEvent::LaunchedEmpty, Some(s)) => {
                 if s.startup_hold.take().is_some() {
                     s.window.request_redraw();

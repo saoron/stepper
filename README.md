@@ -100,7 +100,9 @@ Hidden parts stay in view as faint, see-through ghosts, most visible along their
 
 `stepper --mcp` runs Stepper as a [Model Context Protocol](https://modelcontextprotocol.io) server on stdio, without a window. An AI agent can then open, inspect and render CAD files with Stepper's own loaders and renderer, and see the images. Files stay loaded and the GPU stays set up between calls, so after the first load of a file a call takes milliseconds.
 
-To add it to Claude Code for all your projects:
+To set it up, open the settings menu in Stepper's toolbar and choose **Install MCP for AI agents…**. It lists the agents found on the computer (Claude Code, Claude Desktop, Codex and Cursor), each with an Install button, and can copy the settings for any other agent. Restart the agent afterwards. If you move Stepper later, install again from its new place.
+
+Or, by hand, add it to Claude Code for all your projects:
 
 ```sh
 # macOS

@@ -8,6 +8,7 @@
 //! the protocol version in every request's `_meta`. Only tools are offered
 //! (see `tools`), so nothing else differs between the two.
 
+pub mod install;
 mod json;
 mod tools;
 

@@ -19,6 +19,7 @@ pub enum Icon {
     Redo,
     Explode,
     Ghost,
+    Settings,
 }
 
 /// Icon color when idle.
@@ -147,6 +148,16 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 }
             }
             closed(&[(1.5, 5.5), (10.5, 5.5), (10.5, 14.5), (1.5, 14.5)]);
+        }
+        Icon::Settings => {
+            // Two sliders.
+            for (y, x) in [(5.0, 10.5), (11.0, 5.5)] {
+                line(&[(1.75, y), (x - 2.0, y)]);
+                line(&[(x + 2.0, y), (14.25, y)]);
+                line(&arc(x, y, 2.0, 0.0, 360.0).iter().map(|p| {
+                    ((p.x - rect.min.x) / s, (p.y - rect.min.y) / s)
+                }).collect::<Vec<_>>());
+            }
         }
         Icon::Explode => {
             closed(&[(6.0, 6.0), (10.0, 6.0), (10.0, 10.0), (6.0, 10.0)]);

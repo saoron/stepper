@@ -2,6 +2,7 @@
 //! Kept deliberately light: the tree is virtualized, so even assemblies with
 //! tens of thousands of nodes cost only the visible rows per frame.
 
+use crate::mcp::install::{Agent, Status};
 use crate::AppState;
 use crate::brand;
 use crate::camera::View;
@@ -31,6 +32,9 @@ pub enum Action {
     ToggleGhosts,
     ExplodeMode,
     CloseMenu,
+    /// Open the "Install MCP" window.
+    OpenMcp,
+    InstallMcp(Agent),
     #[allow(dead_code)]
     Quit,
     Redraw,
@@ -102,7 +106,39 @@ pub struct UiState {
     pub menu: Option<ContextMenu>,
     pub explode_mode: ExplodeMode,
     pub images: brand::Images,
+    pub mcp: Option<McpPanel>,
     initialized: bool,
+}
+
+/// The "Install MCP" window: the agents found, and how each install went.
+pub struct McpPanel {
+    pub agents: Vec<AgentRow>,
+    copied: Option<Result<(), String>>,
+}
+
+pub struct AgentRow {
+    pub agent: Agent,
+    pub status: Status,
+    pub busy: bool,
+    /// The last install made from this window.
+    pub result: Option<Result<(), String>>,
+}
+
+impl McpPanel {
+    pub fn new() -> McpPanel {
+        McpPanel {
+            agents: Agent::ALL
+                .iter()
+                .map(|&agent| AgentRow {
+                    agent,
+                    status: agent.status(),
+                    busy: false,
+                    result: None,
+                })
+                .collect(),
+            copied: None,
+        }
+    }
 }
 
 /// Font family for the view cube labels (condensed bold when available).
@@ -283,6 +319,13 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                 {
                     actions.push(Action::Open);
                 }
+                let settings = icons::button(ui, Icon::Settings, false, true, "Settings");
+                egui::Popup::menu(&settings).show(|ui| {
+                    if ui.button("Install MCP for AI agents…").clicked() {
+                        actions.push(Action::OpenMcp);
+                        ui.close();
+                    }
+                });
                 let has = app.doc.is_some();
                 ui.add_enabled_ui(has, |ui| {
                     gap(ui);
@@ -687,7 +730,7 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             egui::FontId::proportional(28.0),
             brand::NAVY,
         );
-    } else if app.doc.is_none() && app.loading.is_none() {
+    } else if app.doc.is_none() && app.loading.is_none() && app.ui.mcp.is_none() {
         // The logo on a light card, so it reads on the blue background.
         let area = app.ui.central.unwrap_or(rect);
         let c = area.center();
@@ -724,6 +767,7 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             );
         }
     }
+    mcp_window(ui, app, actions);
     if let Some(err) = app.error.clone() {
         egui::Window::new("Could not open file")
             .collapsible(false)
@@ -736,6 +780,94 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                     actions.push(Action::Redraw);
                 }
             });
+    }
+}
+
+/// "Install MCP": one row per agent on this computer, and the settings to
+/// paste into any other.
+fn mcp_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
+    let Some(panel) = &mut app.ui.mcp else { return };
+    let red = Color32::from_rgb(0xb4, 0x23, 0x18);
+    let id = egui::Id::unique("mcp-window");
+    let modal = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).fade_in(false))
+        .frame(egui::Frame::popup(ui.style()).inner_margin(18));
+    let resp = modal.show(ui.ctx(), |ui| {
+        const W: f32 = 400.0;
+        ui.set_width(W);
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.label(RichText::new("Install MCP").size(17.0).strong().color(brand::NAVY));
+        ui.label(
+            "Lets an AI agent open, inspect and render your CAD files with Stepper. \
+             The agent starts Stepper in the background when it needs it.",
+        );
+        ui.separator();
+        let mut any = false;
+        for row in panel.agents.iter().filter(|r| r.status != Status::Absent) {
+            any = true;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(row.agent.name()).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if row.busy {
+                        ui.add(egui::Spinner::new().size(16.0));
+                        return;
+                    }
+                    let text = match row.status {
+                        Status::Installed => "Reinstall",
+                        Status::OtherCopy => "Use this copy",
+                        _ => "Install",
+                    };
+                    if ui.button(text).clicked() {
+                        actions.push(Action::InstallMcp(row.agent));
+                    }
+                    if row.status == Status::Installed {
+                        ui.label(RichText::new("Installed").color(Color32::from_rgb(0x1c, 0x7a, 0x3e)));
+                    } else if row.status == Status::OtherCopy {
+                        ui.label("Uses another copy of Stepper");
+                    }
+                });
+            });
+            match &row.result {
+                Some(Ok(())) => {
+                    ui.label(format!("Restart {} to start using it.", row.agent.name()));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("Not installed: {e}")).color(red));
+                }
+                None => {}
+            }
+        }
+        if !any {
+            ui.label("Claude Code, Claude Desktop, Codex and Cursor were not found on this computer.");
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui
+                .button("Copy settings for another agent")
+                .on_hover_text("JSON to paste into the agent's MCP settings")
+                .clicked()
+            {
+                panel.copied = Some(crate::mcp::install::settings_json().map(|t| ui.ctx().copy_text(t)));
+            }
+            match &panel.copied {
+                Some(Ok(())) => {
+                    ui.label("Copied");
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e).color(red));
+                }
+                None => {}
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.button("Done").clicked()
+            })
+            .inner
+        })
+        .inner
+    });
+    if resp.inner || resp.should_close() {
+        app.ui.mcp = None;
+        actions.push(Action::Redraw);
     }
 }
 

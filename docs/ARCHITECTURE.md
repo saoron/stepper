@@ -152,6 +152,7 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
   - Selectors resolve to scene nodes, then to per-instance flags, the same hidden and selected bits the viewer uploads. Visibility starts as the file leaves it, then `show_only`, `show` and `hide` apply in that order.
   - `pick` keeps each image's camera, flags and explode offsets, and reruns the viewer's 1×1 pick pass at the given pixels.
   - A panic in a tool becomes a tool error rather than ending the server, and the GPU is set up afresh on the next render.
+  - "Install MCP" in the settings menu (`mcp/install.rs`) registers the running executable with the agents it finds. Claude Code and Codex are set up through their own CLIs, looked up in the usual install folders because an app opened from the Finder gets a bare PATH. Claude Desktop and Cursor have their JSON settings edited: other members keep their exact text, a backup is left beside the file, the new file is swapped in whole, and invalid JSON is refused. A copy running from the disk image or a translocated download is refused, since its path will not last.
   - A 104 MB STEP assembly (3,215 instances, 1.5M triangles) loads in about 200 ms; two 1024×768 views of it then render in about 50 ms. A small file's inspect takes 2 ms.
 
 ## Measured (Apple M1 Max, release build)
@@ -201,6 +202,7 @@ The same code builds for Windows; only the platform shell differs.
 | `STEPPER_RCLICK=fx,fy` | With capture: open the right-click menu there. |
 | `STEPPER_VIEW=x,y,z` | With capture: look from that direction, as a view cube click does. |
 | `STEPPER_HIDE=name[,name…]` | With capture: hide the tree nodes with those names first (shows the ghosts). |
+| `STEPPER_PANEL=mcp` | With capture: open the "Install MCP" window. |
 | `STEPPER_EXPLODE=t[,x\|y\|z]` | With capture: explode by `t` (0–1), in all directions or along one axis. |
 | `STEPPER_BENCH=N` | Orbit for N frames on screen, then N frames offscreen (GPU-bound); print both. |
 
