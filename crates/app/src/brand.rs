@@ -6,11 +6,11 @@ use egui::Color32;
 /// 3D selection tint.
 pub const SKY: Color32 = Color32::from_rgb(0x00, 0x99, 0xf6);
 
-/// Viewport background, top and bottom (sRGB): charcoal, under the glass UI.
-pub const VIEW_TOP: [f32; 3] = [0x4c as f32 / 255.0, 0x4c as f32 / 255.0, 0x56 as f32 / 255.0];
-pub const VIEW_BOTTOM: [f32; 3] = [0x18 as f32 / 255.0, 0x17 as f32 / 255.0, 0x1d as f32 / 255.0];
-/// Background of the images rendered for AI agents: lighter, so that dark
-/// parts and edges stand out. After the logo's cube stroke.
+/// Viewport background, top and bottom (sRGB): a pale sky, under the white UI.
+pub const VIEW_TOP: [f32; 3] = [0xc3 as f32 / 255.0, 0xda as f32 / 255.0, 0xde as f32 / 255.0];
+pub const VIEW_BOTTOM: [f32; 3] = [0xf0 as f32 / 255.0, 0xf7 as f32 / 255.0, 0xff as f32 / 255.0];
+/// Background of the images rendered for AI agents: deeper, so that white
+/// parts stand out too. After the logo's cube stroke.
 pub const BG_TOP: [f32; 3] = [0x32 as f32 / 255.0, 0x6f as f32 / 255.0, 0x9e as f32 / 255.0];
 pub const BG_BOTTOM: [f32; 3] = [0xdc as f32 / 255.0, 0xe7 as f32 / 255.0, 0xee as f32 / 255.0];
 /// Background for flat drawings: a sheet of paper, cool and nearly white.

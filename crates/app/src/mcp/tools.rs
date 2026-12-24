@@ -316,7 +316,6 @@ impl Tools {
             } else {
                 crate::brand::BG_BOTTOM
             },
-            dark: false,
             explode,
         };
         let axes = a.bool("axes")?.unwrap_or(true);

@@ -20,6 +20,7 @@ pub enum Icon {
     Explode,
     Ghost,
     Settings,
+    Search,
 }
 
 /// Icon color when idle.
@@ -149,6 +150,11 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             }
             closed(&[(1.5, 5.5), (10.5, 5.5), (10.5, 14.5), (1.5, 14.5)]);
         }
+        Icon::Search => {
+            let ring = arc(7.0, 7.0, 5.0, 0.0, 180.0).into_iter().chain(arc(7.0, 7.0, 5.0, 180.0, 360.0));
+            p.add(PathShape::line(ring.collect(), st));
+            line(&[(10.8, 10.8), (14.0, 14.0)]);
+        }
         Icon::Settings => {
             // Two sliders.
             for (y, x) in [(5.0, 10.5), (11.0, 5.5)] {
@@ -172,38 +178,40 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
 }
 
 /// A toolbar button: an icon on a rounded background that shows on hover,
-/// and stays lit while `on`. `menu` adds a chevron (it opens a menu).
+/// and in blue, with a dot below, while `on`. `menu` adds a chevron (it opens a menu).
 pub fn button(ui: &mut egui::Ui, icon: Icon, on: bool, menu: bool, tip: &str) -> egui::Response {
-    let size = vec2(if menu { 42.0 } else { 30.0 }, 28.0);
+    let size = vec2(if menu { 44.0 } else { 34.0 }, 34.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
         let pressed = resp.is_pointer_button_down_on();
         let hover = resp.hovered() && enabled;
-        let bg = match (on, pressed, hover) {
-            (true, _, true) | (true, true, _) => theme::lift(78),
-            (true, _, _) => theme::lift(58),
-            (false, true, _) => theme::lift(54),
-            (false, false, true) => theme::lift(34),
+        let bg = match (pressed && enabled, hover) {
+            (true, _) => theme::TINT_HOVER,
+            (_, true) => theme::TINT,
             _ => Color32::TRANSPARENT,
         };
         let p = ui.painter();
-        p.rect_filled(rect, 9.0, bg);
+        p.rect_filled(rect, 11.0, bg);
+        if on {
+            let dot = if enabled { theme::BLUE } else { theme::DISABLED };
+            p.circle_filled(rect.center_bottom() - vec2(0.0, 4.0), 1.75, dot);
+        }
         let fg = if !enabled {
             theme::DISABLED
         } else if on {
-            theme::TEXT
+            theme::BLUE
         } else {
             INK
         };
         let ic = if menu {
-            Rect::from_center_size(rect.left_center() + vec2(15.0, 0.0), Vec2::splat(16.0))
+            Rect::from_center_size(rect.left_center() + vec2(17.0, -1.0), Vec2::splat(16.0))
         } else {
-            Rect::from_center_size(rect.center(), Vec2::splat(16.0))
+            Rect::from_center_size(rect.center() - vec2(0.0, 1.0), Vec2::splat(16.0))
         };
         paint(p, icon, ic, fg);
         if menu {
-            let c = rect.right_center() - vec2(10.0, -1.0);
+            let c = rect.right_center() - vec2(10.0, 0.0);
             p.add(PathShape::line(
                 vec![c + vec2(-3.0, -1.75), c + vec2(0.0, 1.25), c + vec2(3.0, -1.75)],
                 Stroke::new(1.3, fg),
@@ -213,7 +221,8 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, on: bool, menu: bool, tip: &str) ->
     resp.on_hover_text(tip)
 }
 
-/// A compact segmented control: a dim track with the chosen segment lit. Returns true when the choice changed.
+/// A compact segmented control: a pale track with the chosen segment as a
+/// white pill. Returns true when the choice changed.
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     value: &mut T,
@@ -232,8 +241,10 @@ pub fn segmented<T: Copy + PartialEq>(
     let total = vec2(widths.iter().sum::<f32>() + 4.0, 26.0);
     let (rect, _) = ui.allocate_exact_size(total, egui::Sense::hover());
     let enabled = ui.is_enabled();
-    let p = ui.painter().clone();
-    p.rect_filled(rect, 9.0, theme::lift(26));
+    let mut p = ui.painter().clone();
+    // Disabled is shown by the text color; fading would grey the pale track.
+    p.set_opacity(1.0);
+    p.rect_filled(rect, 13.0, theme::TINT);
     let mut changed = false;
     let mut x = rect.min.x + 2.0;
     for (i, ((v, _, tip), galley)) in options.iter().zip(&galleys).enumerate() {
@@ -244,14 +255,21 @@ pub fn segmented<T: Copy + PartialEq>(
             .on_hover_text(*tip);
         let chosen = *value == *v;
         if chosen {
-            p.rect_filled(seg, 7.0, theme::lift(66));
+            p.add(egui::Shadow {
+                offset: [0, 1],
+                blur: 5,
+                spread: 0,
+                color: theme::TEXT.gamma_multiply(0.16),
+            }
+            .as_shape(seg, 11.0));
+            p.rect_filled(seg, 11.0, Color32::WHITE);
         } else if resp.hovered() && enabled {
-            p.rect_filled(seg, 7.0, theme::lift(30));
+            p.rect_filled(seg, 11.0, theme::TINT_HOVER);
         }
         let color = if !enabled {
             theme::DISABLED
         } else if chosen {
-            theme::TEXT
+            theme::BLUE
         } else {
             INK
         };

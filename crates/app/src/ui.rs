@@ -185,6 +185,18 @@ fn load_system_fonts(ctx: &egui::Context) {
         );
         if add_system_font(
             ctx,
+            "SF Semibold",
+            Path::new("/System/Library/Fonts/SFNS.ttf"),
+            egui::FontFamily::Name(theme::HEADING_FONT.into()),
+            egui::FontTweak {
+                coords: egui::epaint::text::VariationCoords::new([("wght", 640.0)]),
+                ..Default::default()
+            },
+        ) {
+            theme::HAVE_HEADING_FONT.store(true, Ordering::Relaxed);
+        }
+        if add_system_font(
+            ctx,
             "DIN Condensed Bold",
             Path::new("/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf"),
             egui::FontFamily::Name(CUBE_FONT.into()),
@@ -206,6 +218,15 @@ fn load_system_fonts(ctx: &egui::Context) {
             egui::FontFamily::Proportional,
             Default::default(),
         );
+        if add_system_font(
+            ctx,
+            "Segoe UI Semibold",
+            &dir.join("seguisb.ttf"),
+            egui::FontFamily::Name(theme::HEADING_FONT.into()),
+            Default::default(),
+        ) {
+            theme::HAVE_HEADING_FONT.store(true, Ordering::Relaxed);
+        }
         // Bahnschrift is Windows' DIN; set bold and condensed it matches
         // the macOS cube labels.
         let din = egui::FontTweak {
@@ -244,11 +265,11 @@ pub fn keys(text: &str) -> std::borrow::Cow<'_, str> {
 
 pub fn setup_style(ctx: &egui::Context) {
     load_system_fonts(ctx);
-    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_theme(egui::Theme::Light);
     ctx.set_visuals(theme::visuals());
     let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = Vec2::new(6.0, 4.0);
-    style.spacing.button_padding = Vec2::new(9.0, 4.0);
+    style.spacing.button_padding = Vec2::new(12.0, 5.0);
     style.spacing.slider_rail_height = 4.0;
     style.spacing.menu_margin = egui::Margin::same(8);
     ctx.set_global_style(style);
@@ -279,7 +300,9 @@ pub fn draw(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
         app.ui.initialized = true;
     }
     toolbar(ui, app, actions);
-    status_bar(ui, app);
+    if app.doc.is_some() || app.loading.is_some() {
+        status_bar(ui, app);
+    }
     if app.ui.show_tree && app.doc.is_some() {
         tree_panel(ui, app, actions);
     }
@@ -291,7 +314,7 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
     let g = theme::GAP;
     let outer = egui::Margin { left: g, right: g, top: g, bottom: 0 };
     let inner = egui::Margin::symmetric(12, 7);
-    theme::card(ui, egui::Panel::top("toolbar"), outer, inner, app.plan_view, |ui| {
+    theme::card(ui, egui::Panel::top("toolbar"), outer, inner, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let gap = |ui: &mut egui::Ui| {
@@ -300,7 +323,9 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                     ui.add_space(6.0);
                 };
                 if let Some(mark) = app.ui.images.mark(ui.ctx()) {
-                    ui.add(egui::Image::new(mark));
+                    // As tall as the buttons, so it is centred like them.
+                    let (r, _) = ui.allocate_exact_size(vec2(mark.size.x, 34.0), egui::Sense::hover());
+                    egui::Image::new(mark).paint_at(ui, egui::Rect::from_center_size(r.center(), mark.size));
                     ui.add_space(8.0);
                 }
                 if icons::button(ui, Icon::Open, false, false, &keys("Open a STEP or Parasolid file  ⌘O"))
@@ -415,7 +440,7 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                             .map(|f| f.to_string_lossy().to_string())
                             .unwrap_or_default();
                         ui.add(
-                            egui::Label::new(RichText::new(name).color(theme::TEXT))
+                            egui::Label::new(theme::heading(name, 13.5))
                                 .truncate(),
                         );
                     }
@@ -428,7 +453,7 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
     let g = theme::GAP;
     let outer = egui::Margin { left: g, right: g, top: 0, bottom: g };
     let inner = egui::Margin::symmetric(14, 5);
-    theme::card(ui, egui::Panel::bottom("status"), outer, inner, app.plan_view, |ui| {
+    theme::card(ui, egui::Panel::bottom("status"), outer, inner, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 let weak = |s: String| RichText::new(s).size(12.0).color(theme::MUTED);
@@ -479,8 +504,6 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                         )
                         .on_hover_text(s.tess.first_errors.join("\n"));
                     }
-                } else {
-                    ui.label(weak(keys("Drop a .step / .x_t / .dxf / .glb file, or press ⌘O").into_owned()));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(doc) = &app.doc {
@@ -501,7 +524,7 @@ fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
                                 egui::Label::new(
                                     RichText::new(path.join("  ›  "))
                                         .size(12.0)
-                                        .color(theme::ACCENT),
+                                        .color(theme::BLUE),
                                 )
                                 .truncate(),
                             );
@@ -537,18 +560,34 @@ fn tree_panel(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
         .resizable(true)
         .default_size(270.0)
         .min_size(170.0);
-    theme::card(ui, panel, outer, egui::Margin::same(12), app.plan_view, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("ASSEMBLY").size(11.0).extra_letter_spacing(1.6).color(theme::MUTED),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.ui.filter)
-                        .hint_text("filter")
-                        .desired_width(f32::INFINITY),
-                );
-            });
-            ui.separator();
+    theme::card(ui, panel, outer, egui::Margin::same(16), |ui| {
+            ui.label(theme::heading("Assembly", 17.0));
+            ui.add_space(6.0);
+            egui::Frame::NONE
+                .fill(theme::TINT)
+                .corner_radius(CornerRadius::same(17))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                        icons::paint(
+                            ui.painter(),
+                            Icon::Search,
+                            egui::Rect::from_center_size(r.center(), Vec2::splat(15.0)),
+                            theme::MUTED,
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.ui.filter)
+                                .hint_text("Search parts")
+                                .frame(egui::Frame::NONE)
+                                .margin(egui::Margin::ZERO)
+                                .min_size(Vec2::new(0.0, 18.0))
+                                .align(egui::Align2::LEFT_CENTER)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                });
+            ui.add_space(8.0);
             let mut rows = Vec::new();
             visible_rows(app, &mut rows);
             let row_h = 20.0;
@@ -615,7 +654,7 @@ fn tree_panel(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
                         let (er, eresp) =
                             ui.allocate_exact_size(Vec2::new(18.0, row_h), egui::Sense::click());
                         let eye_color = if eresp.hovered() {
-                            theme::ACCENT
+                            theme::BLUE
                         } else if hidden {
                             theme::DISABLED
                         } else {
@@ -677,7 +716,7 @@ pub fn triad(painter: &egui::Painter, area: egui::Rect, cam: &crate::camera::Cam
     // Far axes first so nearer ones are drawn on top.
     let mut order: Vec<_> = axes.iter().collect();
     order.sort_by(|a, b| b.0.dot(f).total_cmp(&a.0.dot(f)));
-    painter.circle_filled(c, 40.0, theme::lift(16));
+    painter.circle_filled(c, 40.0, theme::VEIL);
     for (e, name, col) in order {
         let d = egui::vec2(e.dot(r), -e.dot(u)) * 32.0;
         let tip = c + d;
@@ -715,8 +754,8 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
         painter.rect(
             rect.shrink(16.0),
             CornerRadius::same(14),
-            theme::ACCENT.gamma_multiply(0.16),
-            Stroke::new(2.0, theme::ACCENT),
+            theme::BLUE.gamma_multiply(0.16),
+            Stroke::new(2.0, theme::BLUE),
             egui::StrokeKind::Inside,
         );
         painter.text(
@@ -727,37 +766,7 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             theme::TEXT,
         );
     } else if app.doc.is_none() && app.loading.is_none() && app.ui.mcp.is_none() {
-        // The logo on a glass card.
-        let area = app.ui.central.unwrap_or(rect);
-        let c = area.center();
-        if let Some(logo) = app.ui.images.logo(ui.ctx()) {
-            let card = egui::Rect::from_center_size(
-                c + egui::vec2(0.0, 12.0),
-                logo.size + egui::vec2(96.0, 120.0),
-            );
-            let shadow = egui::Shadow {
-                offset: [0, 8],
-                blur: 28,
-                spread: 0,
-                color: Color32::from_black_alpha(40),
-            };
-            painter.add(shadow.as_shape(card, CornerRadius::same(20)));
-            painter.add(theme::glass(card, 20.0, false));
-            let img = egui::Rect::from_center_size(c - egui::vec2(0.0, 14.0), logo.size);
-            painter.image(
-                logo.id,
-                img,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-            painter.text(
-                egui::pos2(c.x, img.max.y + 30.0),
-                egui::Align2::CENTER_CENTER,
-                keys("Drop a STEP, Parasolid (.x_t), DXF or GLB file here, or press ⌘O"),
-                egui::FontId::proportional(15.0),
-                theme::MUTED,
-            );
-        }
+        welcome(ui, app, actions);
     }
     mcp_window(ui, app, actions);
     if let Some(err) = app.error.clone() {
@@ -775,6 +784,45 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
     }
 }
 
+/// The empty window: what to do first.
+fn welcome(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
+    let center = app.ui.central.unwrap_or(ui.max_rect()).center();
+    egui::Area::new(egui::Id::unique("welcome"))
+        .order(egui::Order::Middle)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .fixed_pos(center)
+        .fade_in(false)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(Color32::WHITE)
+                .corner_radius(CornerRadius::same(30))
+                .shadow(theme::SHADOW)
+                .inner_margin(egui::Margin::symmetric(40, 36))
+                .show(ui, |ui| {
+                    const W: f32 = 360.0;
+                    ui.set_width(W);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if let Some(logo) = app.ui.images.logo(ui.ctx()) {
+                        ui.add(egui::Image::new((logo.id, logo.size * 0.42)));
+                    }
+                    ui.add_space(26.0);
+                    ui.label(theme::heading("What would you like to open?", 25.0));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(keys("STEP, Parasolid (.x_t), DXF or GLB.\nYou can also drop a file here, or press ⌘O."))
+                            .size(14.0)
+                            .color(theme::MUTED),
+                    );
+                    ui.add_space(24.0);
+                    let open = theme::primary("Open a file", 16.0)
+                        .corner_radius(CornerRadius::same(18));
+                    if ui.add_sized([W, 52.0], open).clicked() {
+                        actions.push(Action::Open);
+                    }
+                });
+        });
+}
+
 /// "Install MCP": one row per agent on this computer, and the settings to
 /// paste into any other.
 fn mcp_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
@@ -783,12 +831,13 @@ fn mcp_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
     let id = egui::Id::unique("mcp-window");
     let modal = egui::Modal::new(id)
         .area(egui::Modal::default_area(id).fade_in(false))
-        .frame(egui::Frame::popup(ui.style()).inner_margin(18));
+        .backdrop_color(theme::TEXT.gamma_multiply(0.28))
+        .frame(egui::Frame::window(ui.style()).inner_margin(26));
     let resp = modal.show(ui.ctx(), |ui| {
         const W: f32 = 400.0;
         ui.set_width(W);
         ui.spacing_mut().item_spacing.y = 8.0;
-        ui.label(RichText::new("Install MCP").size(17.0).color(theme::TEXT));
+        ui.label(theme::heading("Install MCP", 21.0));
         ui.label(
             "Lets an AI agent open, inspect and render your CAD files with Stepper. \
              The agent starts Stepper in the background when it needs it.",
@@ -798,9 +847,9 @@ fn mcp_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
         for row in panel.agents.iter().filter(|r| r.status != Status::Absent) {
             any = true;
             ui.horizontal(|ui| {
-                icons::agent_tile(ui, row.agent, 24.0);
+                icons::agent_tile(ui, row.agent, 28.0);
                 ui.add_space(4.0);
-                ui.label(RichText::new(row.agent.name()).strong());
+                ui.label(RichText::new(row.agent.name()).color(theme::TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if row.busy {
                         ui.add(egui::Spinner::new().size(16.0));
@@ -853,7 +902,7 @@ fn mcp_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
                 None => {}
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.button("Done").clicked()
+                ui.add(theme::primary("Done", 13.5)).clicked()
             })
             .inner
         })
@@ -1060,13 +1109,13 @@ fn view_cube(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                     continue;
                 }
                 let l = n.dot(light).max(0.0);
-                let gray = (62.0 + 44.0 * l) as u8;
+                let gray = (236.0 + 19.0 * l).min(255.0) as u8;
                 let pts = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
                     .map(|(s, t)| proj(n + a * s + b * t))
                     .to_vec();
                 painter.add(egui::Shape::convex_polygon(
                     pts,
-                    Color32::from_rgba_unmultiplied(gray, gray, gray + 8, 235),
+                    Color32::from_rgb(gray - 6, gray - 3, gray),
                     Stroke::NONE,
                 ));
             }
@@ -1075,7 +1124,7 @@ fn view_cube(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                     if *cd == d {
                         painter.add(egui::Shape::convex_polygon(
                             q.to_vec(),
-                            theme::ACCENT.gamma_multiply(0.45),
+                            theme::BLUE.gamma_multiply(0.4),
                             Stroke::NONE,
                         ));
                     }
@@ -1083,7 +1132,7 @@ fn view_cube(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             }
 
             // Dashed edges of the visible faces.
-            let edge_stroke = Stroke::new(1.2, theme::lift(110));
+            let edge_stroke = Stroke::new(1.2, Color32::from_rgb(0xb4, 0xc0, 0xd2));
             for axis in 0..3 {
                 for (sa, sb) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     let (ea, eb) = (
@@ -1122,7 +1171,7 @@ fn view_cube(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                 if fade <= 0.0 {
                     continue;
                 }
-                let col = Color32::from_rgba_unmultiplied(236, 236, 240, (225.0 * fade) as u8);
+                let col = Color32::from_rgba_unmultiplied(0x5a, 0x68, 0x82, (235.0 * fade) as u8);
                 let mid = galley.mesh_bounds.center();
                 for row in &galley.rows {
                     let base = mesh.vertices.len() as u32;

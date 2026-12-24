@@ -538,8 +538,6 @@ pub struct Style {
     pub ghosts: bool,
     pub background_top: [f32; 3],
     pub background_bottom: [f32; 3],
-    /// The background is dark: light ghost outlines, a stronger rim.
-    pub dark: bool,
     /// Explode amount, 0..1: scales the offsets given to `set_offsets`.
     pub explode: f32,
 }
@@ -551,7 +549,6 @@ impl Default for Style {
             ghosts: true,
             background_top: crate::brand::VIEW_TOP,
             background_bottom: crate::brand::VIEW_BOTTOM,
-            dark: true,
             explode: 0.0,
         }
     }
@@ -992,7 +989,7 @@ impl Renderer {
             sel_color: lin(crate::brand::rgb(crate::brand::SKY)),
             bg_top: lin(style.background_top),
             bg_bottom: lin(style.background_bottom),
-            explode: [style.explode, if style.dark { 1.0 } else { 0.0 }, 0.0, 0.0],
+            explode: [style.explode, 0.0, 0.0, 0.0],
         }
     }
 

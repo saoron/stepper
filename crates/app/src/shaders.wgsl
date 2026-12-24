@@ -13,7 +13,7 @@ struct Globals {
     sel_color: vec4<f32>,
     bg_top: vec4<f32>,
     bg_bottom: vec4<f32>,
-    // x: explode amount, y: dark background (1/0)
+    // x: explode amount
     explode: vec4<f32>,
 };
 
@@ -147,7 +147,7 @@ fn shade(in: MeshOut) -> vec4<f32> {
         base = mix(base, g.sel_color.rgb, 0.25);
     }
     // Soft rim to separate silhouettes from the background.
-    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * mix(0.08, 0.2, g.explode.y);
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.08;
     let c = base * (ambient + 0.68 * diff) + vec3<f32>(spec + rim);
     return vec4<f32>(c, in.color.a);
 }
@@ -242,9 +242,9 @@ fn fs_ghost(in: MeshOut) -> @location(0) vec4<f32> {
     var a = 0.05;
     if (dot(in.nrm, in.nrm) > 1e-10) {
         let rim = 1.0 - abs(dot(normalize(in.nrm), v));
-        a = 0.025 + 0.30 * rim * rim * rim;
+        a = 0.03 + 0.42 * rim * rim * rim;
     }
-    var c = mix(in.color.rgb, vec3<f32>(0.92, 0.95, 1.0), 0.45);
+    var c = mix(in.color.rgb, vec3<f32>(0.30, 0.40, 0.55), 0.45);
     if ((in.flags & 2u) != 0u) {
         c = g.sel_color.rgb;
         a = a * 1.6 + 0.06;
@@ -273,8 +273,8 @@ fn fs_ghost_line(in: LineOut) -> @location(0) vec4<f32> {
         return vec4<f32>(in.color.rgb, 0.25);
     }
     // A B-rep edge: the edge colour, faint.
-    let d = mix(g.params.z, 0.7, g.explode.y);
-    return vec4<f32>(d, d, d * 1.05, 0.22);
+    let d = g.params.z;
+    return vec4<f32>(d, d, d * 1.05, 0.40);
 }
 
 // ---------------------------------------------------------------------------
@@ -325,7 +325,6 @@ fn fs_pick(in: PickOut) -> @location(0) u32 {
 struct BgOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) t: f32,
-    @location(1) x: f32,
 };
 
 @vertex
@@ -335,22 +334,11 @@ fn vs_bg(@builtin(vertex_index) vi: u32) -> BgOut {
     let y = f32(vi & 2u);
     o.clip = vec4<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
     o.t = y;
-    o.x = x;
     return o;
 }
 
 @fragment
 fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
     let t = clamp(in.t, 0.0, 1.0);
-    let c = mix(g.bg_bottom, g.bg_top, t * t * (3.0 - 2.0 * t));
-    if (g.explode.y < 0.5) { return c; }
-    // Dark: soft light falling in diagonally from the top right.
-    let d = in.x + 0.45 * t;
-    let a = (d - 1.25) / 0.28;
-    let b = (d - 0.88) / 0.11;
-    let e = (d - 0.55) / 0.22;
-    let k = 0.85 + 0.55 * exp(-a * a) - 0.32 * exp(-b * b) + 0.18 * exp(-e * e);
-    // A little noise hides the steps an 8-bit gradient this dark would show.
-    let n = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
-    return vec4<f32>(c.rgb * k + vec3<f32>(n * 0.0009), 1.0);
+    return mix(g.bg_bottom, g.bg_top, t * t * (3.0 - 2.0 * t));
 }

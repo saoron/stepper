@@ -147,4 +147,4 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design decisions and measur
 
 ## Brand
 
-The logo and palette live in `packaging/`: `logo.svg` (mark and wordmark) and `mark.svg` (mark only). `python3 packaging/make_assets.py` renders the app icon (`packaging/icon.png`) and the in-app images (`crates/app/assets/`) from them; it needs `rsvg-convert` and Pillow. The UI look (colors, glass cards) is in `crates/app/src/theme.rs`, the viewport backgrounds in `crates/app/src/brand.rs`.
+The logo and palette live in `packaging/`: `logo.svg` (mark and wordmark) and `mark.svg` (mark only). `python3 packaging/make_assets.py` renders the app icon (`packaging/icon.png`) and the in-app images (`crates/app/assets/`) from them; it needs `rsvg-convert` and Pillow. The UI look (colors, white cards) is in `crates/app/src/theme.rs`, the viewport backgrounds in `crates/app/src/brand.rs`.

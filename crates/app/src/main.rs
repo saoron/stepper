@@ -174,7 +174,7 @@ impl AppState {
     fn new(event_loop: &ActiveEventLoop) -> AppState {
         let attrs = Window::default_attributes()
             .with_title("Stepper")
-            .with_theme(Some(winit::window::Theme::Dark))
+            .with_theme(Some(winit::window::Theme::Light))
             .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(480.0, 320.0));
         // Title bar and taskbar icons from the .exe's icon resource.
@@ -345,7 +345,6 @@ impl AppState {
                     self.cam.set_view(View::Iso);
                 }
                 self.plan_view = plan;
-                self.style.dark = !plan;
                 self.sync_ghosts();
                 (self.style.background_top, self.style.background_bottom) = if plan {
                     (brand::PAPER_TOP, brand::PAPER_BOTTOM)
