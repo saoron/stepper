@@ -1,7 +1,7 @@
 //! Toolbar icons, drawn as vector strokes on a 16×16 grid (crisp at any
 //! scale, nothing to load), and the icon button / segmented control styles.
 
-use crate::brand;
+use crate::theme;
 use egui::epaint::PathShape;
 use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 
@@ -23,7 +23,7 @@ pub enum Icon {
 }
 
 /// Icon color when idle.
-pub const INK: Color32 = Color32::from_rgb(0x2b, 0x34, 0x48);
+pub const INK: Color32 = theme::SOFT;
 
 pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
     let s = rect.width() / 16.0;
@@ -172,7 +172,7 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
 }
 
 /// A toolbar button: an icon on a rounded background that shows on hover,
-/// and in the brand tint while `on`. `menu` adds a chevron (it opens a menu).
+/// and stays lit while `on`. `menu` adds a chevron (it opens a menu).
 pub fn button(ui: &mut egui::Ui, icon: Icon, on: bool, menu: bool, tip: &str) -> egui::Response {
     let size = vec2(if menu { 42.0 } else { 30.0 }, 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -181,18 +181,18 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, on: bool, menu: bool, tip: &str) ->
         let pressed = resp.is_pointer_button_down_on();
         let hover = resp.hovered() && enabled;
         let bg = match (on, pressed, hover) {
-            (true, _, true) | (true, true, _) => brand::BLUE.gamma_multiply(0.22),
-            (true, _, _) => brand::BLUE.gamma_multiply(0.14),
-            (false, true, _) => brand::NAVY.gamma_multiply(0.13),
-            (false, false, true) => brand::NAVY.gamma_multiply(0.07),
+            (true, _, true) | (true, true, _) => theme::lift(78),
+            (true, _, _) => theme::lift(58),
+            (false, true, _) => theme::lift(54),
+            (false, false, true) => theme::lift(34),
             _ => Color32::TRANSPARENT,
         };
         let p = ui.painter();
-        p.rect_filled(rect, 7.0, bg);
+        p.rect_filled(rect, 9.0, bg);
         let fg = if !enabled {
-            Color32::from_gray(178)
+            theme::DISABLED
         } else if on {
-            brand::BLUE
+            theme::TEXT
         } else {
             INK
         };
@@ -213,8 +213,7 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, on: bool, menu: bool, tip: &str) ->
     resp.on_hover_text(tip)
 }
 
-/// A compact segmented control: a light track with the chosen segment as a
-/// white pill. Returns true when the choice changed.
+/// A compact segmented control: a dim track with the chosen segment lit. Returns true when the choice changed.
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     value: &mut T,
@@ -234,7 +233,7 @@ pub fn segmented<T: Copy + PartialEq>(
     let (rect, _) = ui.allocate_exact_size(total, egui::Sense::hover());
     let enabled = ui.is_enabled();
     let p = ui.painter().clone();
-    p.rect_filled(rect, 8.0, brand::NAVY.gamma_multiply(0.07));
+    p.rect_filled(rect, 9.0, theme::lift(26));
     let mut changed = false;
     let mut x = rect.min.x + 2.0;
     for (i, ((v, _, tip), galley)) in options.iter().zip(&galleys).enumerate() {
@@ -245,21 +244,14 @@ pub fn segmented<T: Copy + PartialEq>(
             .on_hover_text(*tip);
         let chosen = *value == *v;
         if chosen {
-            p.add(egui::Shadow {
-                offset: [0, 1],
-                blur: 3,
-                spread: 0,
-                color: Color32::from_black_alpha(30),
-            }
-            .as_shape(seg, 6.0));
-            p.rect_filled(seg, 6.0, Color32::WHITE);
+            p.rect_filled(seg, 7.0, theme::lift(66));
         } else if resp.hovered() && enabled {
-            p.rect_filled(seg, 6.0, brand::NAVY.gamma_multiply(0.06));
+            p.rect_filled(seg, 7.0, theme::lift(30));
         }
         let color = if !enabled {
-            Color32::from_gray(178)
+            theme::DISABLED
         } else if chosen {
-            brand::BLUE
+            theme::TEXT
         } else {
             INK
         };

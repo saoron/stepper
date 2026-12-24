@@ -17,6 +17,7 @@ mod icons;
 mod macos;
 mod mcp;
 mod render;
+mod theme;
 mod ui;
 
 use camera::{Camera, View};
@@ -173,6 +174,7 @@ impl AppState {
     fn new(event_loop: &ActiveEventLoop) -> AppState {
         let attrs = Window::default_attributes()
             .with_title("Stepper")
+            .with_theme(Some(winit::window::Theme::Dark))
             .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(480.0, 320.0));
         // Title bar and taskbar icons from the .exe's icon resource.
@@ -343,11 +345,12 @@ impl AppState {
                     self.cam.set_view(View::Iso);
                 }
                 self.plan_view = plan;
+                self.style.dark = !plan;
                 self.sync_ghosts();
                 (self.style.background_top, self.style.background_bottom) = if plan {
                     (brand::PAPER_TOP, brand::PAPER_BOTTOM)
                 } else {
-                    (brand::BG_TOP, brand::BG_BOTTOM)
+                    (brand::VIEW_TOP, brand::VIEW_BOTTOM)
                 };
                 // Fit after the next UI pass, once panel sizes are known.
                 self.pending_fit = true;

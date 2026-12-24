@@ -24,13 +24,17 @@ PKG = ROOT / "packaging"
 ASSETS = ROOT / "crates" / "app" / "assets"
 
 
-def render(svg: pathlib.Path, *, width=None, height=None) -> Image.Image:
-    args = ["rsvg-convert", str(svg)]
+def render(svg: pathlib.Path, *, width=None, height=None, on_dark=False) -> Image.Image:
+    """`on_dark` draws the navy wordmark and outline in white."""
+    source = svg.read_text()
+    if on_dark:
+        source = source.replace("#031538", "#f4f4f6")
+    args = ["rsvg-convert"]
     if width:
         args += ["-w", str(width)]
     if height:
         args += ["-h", str(height)]
-    png = subprocess.run(args, check=True, capture_output=True).stdout
+    png = subprocess.run(args, input=source.encode(), check=True, capture_output=True).stdout
     return Image.open(io.BytesIO(png)).convert("RGBA")
 
 
@@ -135,8 +139,8 @@ def save_ico(path: pathlib.Path, sizes) -> None:
 def main() -> None:
     save_png(app_icon(), PKG / "icon.png")
     save_ico(PKG / "windows" / "stepper.ico", [16, 20, 24, 32, 40, 48, 64, 96, 128, 256])
-    save_png(render(PKG / "logo.svg", width=760), ASSETS / "logo.png")
-    save_png(render(PKG / "mark.svg", height=44), ASSETS / "mark.png")
+    save_png(render(PKG / "logo.svg", width=760, on_dark=True), ASSETS / "logo.png")
+    save_png(render(PKG / "mark.svg", height=44, on_dark=True), ASSETS / "mark.png")
 
 
 if __name__ == "__main__":
