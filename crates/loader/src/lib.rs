@@ -60,6 +60,18 @@ pub struct Scene {
     pub stats: LoadStats,
 }
 
+impl Scene {
+    /// Instances under `node`, recursively, appended to `out`.
+    pub fn node_instances(&self, node: u32, out: &mut Vec<u32>) {
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            let sn = &self.nodes[n as usize];
+            out.extend_from_slice(&sn.instances);
+            stack.extend_from_slice(&sn.children);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Step,

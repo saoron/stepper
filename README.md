@@ -34,7 +34,7 @@ On Windows itself, `cargo build --release -p stepper` works with the usual MSVC 
 
 ### Releases
 
-GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Windows and macOS. It renders `testdata/stairs.step`, `testdata/drawing.dxf` and `testdata/assembly-meshopt.glb` and keeps the screenshots. Pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` also signs and notarizes the macOS app with the Developer ID in the repository secrets, then publishes a release with the DMG, the macOS zip and the Windows zip. `scripts/release.sh` does the same on a Mac (see the comments at its top for the signing settings).
+GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Windows and macOS. It renders `testdata/stairs.step`, `testdata/drawing.dxf` and `testdata/assembly-meshopt.glb`, in the window and through `stepper --mcp`, and keeps the screenshots. Pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` also signs and notarizes the macOS app with the Developer ID in the repository secrets, then publishes a release with the DMG, the macOS zip and the Windows zip. `scripts/release.sh` does the same on a Mac (see the comments at its top for the signing settings).
 
 ## Using it
 
@@ -96,6 +96,38 @@ Hidden parts stay in view as faint, see-through ghosts, most visible along their
 - **Edges:** a mesh has no B-rep edges, so the Edges toggle draws feature edges: open borders, and creases where the shading normal turns by more than about 8° (30° for meshes without normals).
 - **Not drawn:** textures, points, skins, morph targets and animation. Draco-compressed files are refused with a message. `stepper-bench -v file.glb` lists what was skipped.
 
+## AI agents (MCP)
+
+`stepper --mcp` runs Stepper as a [Model Context Protocol](https://modelcontextprotocol.io) server on stdio, without a window. An AI agent can then open, inspect and render CAD files with Stepper's own loaders and renderer, and see the images. Files stay loaded and the GPU stays set up between calls, so after the first load of a file a call takes milliseconds.
+
+To add it to Claude Code for all your projects:
+
+```sh
+# macOS
+claude mcp add --scope user stepper -- /Applications/Stepper.app/Contents/MacOS/stepper --mcp
+# Windows
+claude mcp add --scope user stepper -- C:\path\to\Stepper.exe --mcp
+```
+
+Other clients take the same command and argument in their settings, for example:
+
+```json
+{ "mcpServers": { "stepper": { "command": "/Applications/Stepper.app/Contents/MacOS/stepper", "args": ["--mcp"] } } }
+```
+
+The tools:
+
+- **`inspect`**: the format, counts, overall size and warnings, and the assembly tree with each node's id, name, instance count and bounding box in millimetres. `filter` searches names; `node` and `depth` list one branch of a big tree.
+- **`render`**: PNG images, drawn as the viewer draws them, with the X/Y/Z triad.
+  - One image per view: `view`, or `views` for several in one call (`["front", "top", "iso"]`, or directions such as `[1, -1, 1]`).
+  - `show_only`, `show`, `hide`, `highlight` and `frame` take node ids or names (whole names, any case, `*` and `?` as wildcards).
+  - Hidden parts stay as ghosts unless `ghosts` is false. Also `explode`, `projection`, `edges`, `axes`, `width` and `height`.
+  - `save_to` also writes the PNG to a file.
+  - The text result gives each image's view direction and screen axes, and lists any selector that matched nothing.
+- **`pick`**: the part at each of some pixels of the last render, with the 3D point hit and the part's bounding box.
+
+The server reads only the files it is asked for, and writes only `save_to` images. It serves clients of MCP revisions 2024-11-05 to 2025-11-25 (which open with `initialize`) and of 2026-07-28 (`server/discover`, and the version in each request's `_meta`).
+
 ## Layout
 
 | Crate | What |
@@ -106,7 +138,7 @@ Hidden parts stay in view as faint, see-through ghosts, most visible along their
 | `crates/dxf` | DXF reader (ASCII and binary) and drawing builder: layers, blocks, hatches, text |
 | `crates/gltf` | GLB reader: node tree, materials, meshopt decoding, feature edges |
 | `crates/loader` | format detection, tessellation, scene flattening |
-| `crates/app` | the viewer (winit + wgpu on Metal / DirectX 12 + egui) |
+| `crates/app` | the viewer (winit + wgpu on Metal / DirectX 12 + egui), and its MCP server (`stepper --mcp`) |
 | `crates/cli` | `stepper-bench` headless loader and benchmark |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design decisions and measurements.

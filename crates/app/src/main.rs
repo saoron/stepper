@@ -15,6 +15,7 @@ mod history;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos;
+mod mcp;
 mod render;
 mod ui;
 
@@ -54,6 +55,42 @@ pub struct Doc {
     pub triangles: u64,
     pub draw_calls: usize,
     pub gpu_bytes: u64,
+}
+
+/// Where each object goes at full explode, by object id (instance + 1; id
+/// 0 stays put). Parts move away from the assembly centre (or along `axis`)
+/// in proportion to their distance from it; the farthest moves 1.5 times
+/// the assembly radius.
+pub fn explode_dirs(instance_bounds: &[([f32; 3], [f32; 3])], axis: Option<Vec3>) -> Vec<Vec3> {
+    let ib = instance_bounds;
+    let centers: Vec<Vec3> = ib
+        .iter()
+        .map(|(a, b)| (Vec3::from_array(*a) + Vec3::from_array(*b)) * 0.5)
+        .collect();
+    let (lo, hi) = ib.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(lo, hi), (a, b)| (lo.min(Vec3::from_array(*a)), hi.max(Vec3::from_array(*b))),
+    );
+    let mut dirs = vec![Vec3::ZERO; ib.len() + 1];
+    if lo.x <= hi.x {
+        let mid = (lo + hi) * 0.5;
+        let radius = (hi - lo).length() * 0.5;
+        for (d, c) in dirs[1..].iter_mut().zip(&centers) {
+            let v = *c - mid;
+            *d = match axis {
+                Some(ax) => ax * v.dot(ax),
+                None => v,
+            };
+        }
+        let far = dirs.iter().map(|d| d.length()).fold(0.0, f32::max);
+        if far > 0.0 {
+            let k = 1.5 * radius / far;
+            for d in &mut dirs {
+                *d *= k;
+            }
+        }
+    }
+    dirs
 }
 
 /// A camera move in progress (view changes and fits glide rather than jump).
@@ -445,42 +482,11 @@ impl AppState {
         self.anim.is_some()
     }
 
-    /// Recompute where each part goes at full explode and upload it.
-    ///
-    /// Parts move away from the assembly centre (or along one axis) in
-    /// proportion to their distance from it; the farthest moves 1.5 times
-    /// the assembly radius.
+    /// Recompute where each part goes at full explode (see `explode_dirs`)
+    /// and upload it.
     fn update_explode(&mut self) {
         let Some(doc) = &self.doc else { return };
-        let ib = &doc.scene.instance_bounds;
-        let centers: Vec<Vec3> = ib
-            .iter()
-            .map(|(a, b)| (Vec3::from_array(*a) + Vec3::from_array(*b)) * 0.5)
-            .collect();
-        let (lo, hi) = ib.iter().fold(
-            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
-            |(lo, hi), (a, b)| (lo.min(Vec3::from_array(*a)), hi.max(Vec3::from_array(*b))),
-        );
-        let mut dirs = vec![Vec3::ZERO; ib.len() + 1];
-        if lo.x <= hi.x {
-            let mid = (lo + hi) * 0.5;
-            let radius = (hi - lo).length() * 0.5;
-            let axis = self.ui.explode_mode.axis();
-            for (d, c) in dirs[1..].iter_mut().zip(&centers) {
-                let v = *c - mid;
-                *d = match axis {
-                    Some(ax) => ax * v.dot(ax),
-                    None => v,
-                };
-            }
-            let far = dirs.iter().map(|d| d.length()).fold(0.0, f32::max);
-            if far > 0.0 {
-                let k = 1.5 * radius / far;
-                for d in &mut dirs {
-                    *d *= k;
-                }
-            }
-        }
+        let dirs = explode_dirs(&doc.scene.instance_bounds, self.ui.explode_mode.axis());
         let gpu: Vec<[f32; 4]> = dirs.iter().map(|d| d.extend(0.0).to_array()).collect();
         self.renderer.set_offsets(&self.gpu, &gpu);
         self.explode_dirs = dirs;
@@ -600,12 +606,8 @@ impl AppState {
 
     /// Instances under a scene node (recursively).
     pub fn node_instances(&self, node: u32, out: &mut Vec<u32>) {
-        let Some(doc) = &self.doc else { return };
-        let mut stack = vec![node];
-        while let Some(n) = stack.pop() {
-            let sn = &doc.scene.nodes[n as usize];
-            out.extend_from_slice(&sn.instances);
-            stack.extend_from_slice(&sn.children);
+        if let Some(doc) = &self.doc {
+            doc.scene.node_instances(node, out);
         }
     }
 
@@ -972,7 +974,7 @@ impl AppState {
         let raw = self.egui_state.take_egui_input(&self.window);
         let ctx = self.egui_ctx.clone();
         let mut actions = Vec::new();
-        let out = ctx.run_ui(raw, |ui| ui::draw(ui, self, &mut actions));
+        let mut out = ctx.run_ui(raw, |ui| ui::draw(ui, self, &mut actions));
         self.egui_state
             .handle_platform_output(&self.window, out.platform_output);
         for a in actions {
@@ -1093,7 +1095,7 @@ impl AppState {
             &self.cam,
             &self.style,
             &prims,
-            &out.textures_delta,
+            &mut out.textures_delta,
             out.pixels_per_point,
             shoot,
         );
@@ -1353,6 +1355,11 @@ fn attach_parent_console() {
 
 fn main() {
     START.get_or_init(Instant::now);
+    // `stepper --mcp`: serve AI agents over stdio, without a window. Before
+    // anything touches the console: stdio is the client's pipes.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
+        std::process::exit(mcp::run());
+    }
     #[cfg(windows)]
     attach_parent_console();
     // Start reading immediately: parsing overlaps AppKit, window and GPU startup.

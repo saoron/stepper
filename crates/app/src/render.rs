@@ -376,7 +376,10 @@ impl GpuModel {
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pub surface: wgpu::Surface<'static>,
+    /// The window's swapchain; none when rendering offscreen only (MCP).
+    pub surface: Option<wgpu::Surface<'static>>,
+    /// Size and colour format of what is drawn (the swapchain's, or the
+    /// offscreen image's).
     pub config: wgpu::SurfaceConfiguration,
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -391,23 +394,8 @@ impl Gpu {
         let surface = instance
             .create_surface(window.clone())
             .expect("create surface");
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .expect("no GPU adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("stepper"),
-            required_limits: wgpu::Limits {
-                max_buffer_size: adapter.limits().max_buffer_size,
-                ..wgpu::Limits::default()
-            },
-            memory_hints: wgpu::MemoryHints::Performance,
-            ..Default::default()
-        }))
-        .expect("device");
+        let (adapter, device, queue) =
+            Self::device(&instance, Some(&surface)).unwrap_or_else(|e| panic!("{e}"));
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -442,11 +430,64 @@ impl Gpu {
         Gpu {
             device,
             queue,
-            surface,
+            surface: Some(surface),
             config,
             msaa,
             depth,
         }
+    }
+
+    /// A device without a window, for rendering images offscreen.
+    pub fn headless(width: u32, height: u32) -> Result<Gpu, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let (_, device, queue) = Self::device(&instance, None)?;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            color_space: Default::default(),
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+        };
+        let (msaa, depth) = Self::targets(&device, &config);
+        Ok(Gpu {
+            device,
+            queue,
+            surface: None,
+            config,
+            msaa,
+            depth,
+        })
+    }
+
+    fn device(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("stepper"),
+            required_limits: wgpu::Limits {
+                max_buffer_size: adapter.limits().max_buffer_size,
+                ..wgpu::Limits::default()
+            },
+            memory_hints: wgpu::MemoryHints::Performance,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no GPU device: {e}"))?;
+        Ok((adapter, device, queue))
     }
 
     fn targets(
@@ -481,7 +522,9 @@ impl Gpu {
         }
         self.config.width = w;
         self.config.height = h;
-        self.surface.configure(&self.device, &self.config);
+        if let Some(s) = &self.surface {
+            s.configure(&self.device, &self.config);
+        }
         let (m, d) = Self::targets(&self.device, &self.config);
         self.msaa = m;
         self.depth = d;
@@ -1016,23 +1059,49 @@ impl Renderer {
         cam: &Camera,
         style: &Style,
         egui_prims: &[egui::ClippedPrimitive],
-        egui_delta: &egui::TexturesDelta,
+        egui_delta: &mut egui::TexturesDelta,
         pixels_per_point: f32,
         capture: Option<&std::path::Path>,
     ) -> bool {
         // Texture updates must never be dropped (the font atlas arrives once),
         // so apply them even when no frame can be acquired.
-        for (id, deltas) in &egui_delta.set {
-            for delta in deltas {
-                self.egui
-                    .update_texture(&gpu.device, &gpu.queue, *id, delta);
+        self.apply_textures(gpu, egui_delta);
+        let free = std::mem::take(&mut egui_delta.free);
+        let drawn = self.draw_frame(gpu, cam, style, egui_prims, pixels_per_point, capture);
+        for id in &free {
+            self.egui.free_texture(id);
+        }
+        drawn
+    }
+
+    /// Upload egui's texture changes, and mark them handled (egui checks,
+    /// in debug builds, that none is dropped unseen).
+    fn apply_textures(&mut self, gpu: &Gpu, delta: &mut egui::TexturesDelta) {
+        for (id, deltas) in &delta.set {
+            for d in deltas {
+                self.egui.update_texture(&gpu.device, &gpu.queue, *id, d);
             }
         }
-        let frame = match gpu.surface.get_current_texture() {
+        delta.set.clear();
+    }
+
+    fn draw_frame(
+        &mut self,
+        gpu: &mut Gpu,
+        cam: &Camera,
+        style: &Style,
+        egui_prims: &[egui::ClippedPrimitive],
+        pixels_per_point: f32,
+        capture: Option<&std::path::Path>,
+    ) -> bool {
+        let Some(surface) = &gpu.surface else {
+            return false;
+        };
+        let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                gpu.surface.configure(&gpu.device, &gpu.config);
+                surface.configure(&gpu.device, &gpu.config);
                 return false;
             }
             _ => return false,
@@ -1062,68 +1131,83 @@ impl Renderer {
             self.draw_model(&mut pass, style);
             self.egui.render(&mut pass, egui_prims, &screen);
         }
-        let readback = capture.map(|_| {
-            let (w, h) = (gpu.config.width, gpu.config.height);
-            let bpr = (w * 4).div_ceil(256) * 256;
-            let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("capture"),
-                size: (bpr * h) as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            enc.copy_texture_to_buffer(
-                frame.texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buf,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(bpr),
-                        rows_per_image: Some(h),
-                    },
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            (buf, w, h, bpr)
-        });
+        let readback = capture.map(|_| Readback::record(&mut enc, gpu, &frame.texture));
         gpu.queue
             .submit(cmds.into_iter().chain(std::iter::once(enc.finish())));
-        if let (Some((buf, w, h, bpr)), Some(path)) = (readback, capture) {
-            let slice = buf.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |_| {});
-            let _ = gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(5)),
-            });
-            if let Ok(data) = slice.get_mapped_range() {
-                let bgra = matches!(
-                    gpu.config.format,
-                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-                );
-                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-                for row in 0..h {
-                    let r = &data[(row * bpr) as usize..(row * bpr + w * 4) as usize];
-                    for px in r.chunks_exact(4) {
-                        if bgra {
-                            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
-                        } else {
-                            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                        }
-                    }
-                }
-                if let Err(e) = save_png(path, w, h, &rgba) {
-                    eprintln!("capture failed: {e}");
-                }
+        if let (Some(rb), Some(path)) = (readback, capture)
+            && let Some(rgba) = rb.finish(gpu)
+        {
+            let (w, h) = (gpu.config.width, gpu.config.height);
+            if let Err(e) = std::fs::write(path, encode_png(w, h, &rgba)) {
+                eprintln!("capture failed: {e}");
             }
         }
         gpu.queue.present(frame);
-        for id in &egui_delta.free {
-            self.egui.free_texture(id);
-        }
         true
+    }
+
+    /// Render one frame offscreen at the device's configured size and read
+    /// it back as RGBA rows: background, model, edges, then `overlay` (egui
+    /// shapes, e.g. the axis triad). For images made without a window.
+    pub fn snapshot(
+        &mut self,
+        gpu: &Gpu,
+        cam: &Camera,
+        style: &Style,
+        overlay: Option<(&[egui::ClippedPrimitive], &mut egui::TexturesDelta, f32)>,
+    ) -> Option<Vec<u8>> {
+        let (prims, mut delta, ppp) = match overlay {
+            Some((p, d, ppp)) => (p, Some(d), ppp),
+            None => (&[][..], None, 1.0),
+        };
+        if let Some(delta) = &mut delta {
+            self.apply_textures(gpu, delta);
+        }
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("snapshot"),
+            size: wgpu::Extent3d {
+                width: gpu.config.width,
+                height: gpu.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let g = self.globals_for(cam, cam.view_proj(), style);
+        gpu.queue
+            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [gpu.config.width, gpu.config.height],
+            pixels_per_point: ppp,
+        };
+        let cmds = self
+            .egui
+            .update_buffers(&gpu.device, &gpu.queue, &mut enc, prims, &screen);
+        {
+            let mut pass = main_pass(&mut enc, gpu, &view).forget_lifetime();
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.bg);
+            pass.draw(0..3, 0..1);
+            self.draw_model(&mut pass, style);
+            self.egui.render(&mut pass, prims, &screen);
+        }
+        let rb = Readback::record(&mut enc, gpu, &target);
+        gpu.queue
+            .submit(cmds.into_iter().chain(std::iter::once(enc.finish())));
+        let rgba = rb.finish(gpu);
+        if let Some(delta) = &mut delta {
+            for id in &delta.free {
+                self.egui.free_texture(id);
+            }
+            delta.clear();
+        }
+        rgba
     }
 
     /// GPU throughput test: render `n` frames offscreen (same size and MSAA,
@@ -1357,12 +1441,87 @@ fn main_pass<'e>(
     })
 }
 
-fn save_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> std::io::Result<()> {
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut enc = png::Encoder::new(file, w, h);
+/// A copy of a whole colour texture into a mappable buffer, recorded in an
+/// encoder and read once that work is submitted.
+struct Readback {
+    buf: wgpu::Buffer,
+    w: u32,
+    h: u32,
+    bpr: u32,
+    bgra: bool,
+}
+
+impl Readback {
+    fn record(enc: &mut wgpu::CommandEncoder, gpu: &Gpu, tex: &wgpu::Texture) -> Readback {
+        let (w, h) = (gpu.config.width, gpu.config.height);
+        let bpr = (w * 4).div_ceil(256) * 256;
+        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (bpr * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let bgra = matches!(
+            gpu.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        Readback {
+            buf,
+            w,
+            h,
+            bpr,
+            bgra,
+        }
+    }
+
+    /// Wait for the copy and return opaque RGBA rows.
+    fn finish(self, gpu: &Gpu) -> Option<Vec<u8>> {
+        let slice = self.buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(30)),
+        });
+        let data = slice.get_mapped_range().ok()?;
+        let (w, h, bpr) = (self.w, self.h, self.bpr);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for row in 0..h {
+            let r = &data[(row * bpr) as usize..(row * bpr + w * 4) as usize];
+            for px in r.chunks_exact(4) {
+                if self.bgra {
+                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                } else {
+                    rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+            }
+        }
+        Some(rgba)
+    }
+}
+
+pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    let mut wr = enc.write_header().map_err(std::io::Error::other)?;
-    wr.write_image_data(rgba).map_err(std::io::Error::other)?;
-    Ok(())
+    let mut wr = enc.write_header().expect("PNG header to memory");
+    wr.write_image_data(rgba).expect("PNG data to memory");
+    wr.finish().expect("PNG end to memory");
+    out
 }

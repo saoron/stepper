@@ -142,6 +142,18 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
   - A Finder/Dock open arrives as an Apple Event. Window creation is deferred to `about_to_wait`, so that event is handled first, and parsing overlaps window and GPU creation.
   - The loader waits for the GPU device only for the final upload.
 
+- **MCP server** (`crates/app/src/mcp/`).
+  - `stepper --mcp` is the app binary with no window, so every release ships it. `main()` checks for the flag before anything touches the console, because stdio is the client's pipes. On Windows a release exe is a GUI-subsystem program, and its standard handles are still the pipes the client passed.
+  - JSON-RPC 2.0, one message per line. stdout carries only protocol messages; diagnostics go to stderr. Messages are parsed by the glTF reader's JSON parser and written by a small writer in `mcp/json.rs`, so the server adds no dependencies.
+  - Both protocol eras are answered on one process. An `initialize` opens a legacy session (2024-11-05 to 2025-11-25). A request whose `_meta` names `io.modelcontextprotocol/protocolVersion` is served on its own (2026-07-28): `server/discover`, `resultType`, cache hints on listings, and `-32022` for a version the server does not know. A request with neither is refused as the 2026 revision requires.
+  - Every tool call names its file. The three most recently used files stay loaded, keyed by canonical path and reloaded when their size or modification time changes.
+  - The GPU (`Gpu::headless`: no surface, `Rgba8UnormSrgb`) and its pipelines are set up on the first render, in about 150 ms. A file's GPU buffers are built on its first render, and its CPU meshes are then dropped, as in the viewer.
+  - `Renderer::snapshot` draws one frame into an offscreen texture with the same passes as the window (background, model, edges, ghosts) and reads it back. The axis triad is the viewer's own egui painter, run on a context of its own.
+  - Selectors resolve to scene nodes, then to per-instance flags, the same hidden and selected bits the viewer uploads. Visibility starts as the file leaves it, then `show_only`, `show` and `hide` apply in that order.
+  - `pick` keeps each image's camera, flags and explode offsets, and reruns the viewer's 1×1 pick pass at the given pixels.
+  - A panic in a tool becomes a tool error rather than ending the server, and the GPU is set up afresh on the next render.
+  - A 104 MB STEP assembly (3,215 instances, 1.5M triangles) loads in about 200 ms; two 1024×768 views of it then render in about 50 ms. A small file's inspect takes 2 ms.
+
 ## Measured (Apple M1 Max, release build)
 
 Load time on the CPU, minimum of 30 runs of `stepper-bench`:

@@ -54,7 +54,7 @@ jobs:
         run: cargo build --release -p stepper
 
       # Opens the window, renders the test assembly and drawing, and saves
-      # a screenshot of each.
+      # a screenshot of each; then renders over MCP, without a window.
       - name: Render the test assembly and drawing
         shell: bash
         run: |
@@ -64,6 +64,7 @@ jobs:
           test -s windows-dxf.png
           STEPPER_CAPTURE=windows-glb.png timeout 300 target/release/stepper.exe testdata/assembly-meshopt.glb
           test -s windows-glb.png
+          scripts/mcp-smoke.sh "timeout 300 target/release/stepper.exe" windows-mcp
 
       - name: Upload the screenshots
         if: always()
@@ -158,6 +159,7 @@ jobs:
           test -s macos-dxf.png
           STEPPER_CAPTURE=macos-glb.png perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/assembly-meshopt.glb
           test -s macos-glb.png
+          scripts/mcp-smoke.sh "perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper" macos-mcp
 
       - name: Upload the screenshots
         if: always()

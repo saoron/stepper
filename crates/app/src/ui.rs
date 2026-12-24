@@ -626,11 +626,10 @@ fn tree_panel(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
         });
 }
 
-/// Orientation triad in the lower-left corner of the 3D view.
-fn triad(painter: &egui::Painter, app: &AppState) {
-    let Some(area) = app.ui.central else { return };
+/// Orientation triad in the lower-left corner of `area` (the 3D view).
+pub fn triad(painter: &egui::Painter, area: egui::Rect, cam: &crate::camera::Camera) {
     let c = area.left_bottom() + egui::vec2(52.0, -52.0);
-    let (r, u, f) = (app.cam.right(), app.cam.up(), app.cam.forward());
+    let (r, u, f) = (cam.right(), cam.up(), cam.forward());
     let axes = [
         (glam::Vec3::X, "X", Color32::from_rgb(222, 64, 64)),
         (glam::Vec3::Y, "Y", Color32::from_rgb(52, 168, 83)),
@@ -667,7 +666,9 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
         egui::Id::unique("stepper-overlay"),
     ));
     if app.doc.is_some() {
-        triad(&painter, app);
+        if let Some(area) = app.ui.central {
+            triad(&painter, area, &app.cam);
+        }
         view_cube(ui, app, actions);
         context_menu(ui, app, actions);
     }

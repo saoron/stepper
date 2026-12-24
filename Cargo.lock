@@ -2781,6 +2781,7 @@ dependencies = [
  "png",
  "pollster",
  "rfd",
+ "stepper-gltf",
  "stepper-loader",
  "wgpu",
  "winit",
