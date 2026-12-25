@@ -94,6 +94,28 @@ fn pack(s: Scene) -> Vec<u8> {
         st.format,
         st.total.as_secs_f64() * 1e3
     );
+    // The figures of the app's status bar, times in ms.
+    let _ = write!(
+        j,
+        "\"parse\":{:.1},\"tessellate\":{:.1},\"parts\":{},\"faces\":{},",
+        (st.parse + st.build).as_secs_f64() * 1e3,
+        st.tessellate.as_secs_f64() * 1e3,
+        st.parts,
+        st.tess.faces
+    );
+    for (name, list) in [
+        ("warnings", &st.warnings),
+        ("errors", &st.tess.first_errors),
+    ] {
+        let _ = write!(j, "\"{name}\":[");
+        for (k, text) in list.iter().enumerate() {
+            if k > 0 {
+                j.push(',');
+            }
+            quote(&mut j, text);
+        }
+        j.push_str("],");
+    }
     let _ = write!(
         j,
         "\"skipped\":{},\"plan\":{},\"bounds\":",
@@ -184,15 +206,13 @@ fn pack(s: Scene) -> Vec<u8> {
         put_u32s(&mut out, m.lines.iter().map(|_| 0));
         put_u32s(&mut out, m.wire_colors.iter().map(|c| c | 0xff00_0000));
     }
-    // Per instance: the three rows of its transform, then its centre.
+    // Per instance: the three rows of its transform, then its bounds.
     for &i in &order {
         let t = s.instances[i as usize].transform.to_cols_array_2d();
         let rows = (0..3).flat_map(|r| [t[0][r], t[1][r], t[2][r], t[3][r]]);
         out.extend(rows.flat_map(|f| f.to_le_bytes()));
         let (a, b) = s.instance_bounds[i as usize];
-        out.extend((0..3).flat_map(|k| ((a[k] + b[k]) * 0.5).to_le_bytes()));
-        let size = (0..3).map(|k| (b[k] - a[k]).powi(2)).sum::<f32>().sqrt();
-        out.extend(size.to_le_bytes());
+        out.extend(a.iter().chain(&b).flat_map(|f| f.to_le_bytes()));
     }
     out
 }
