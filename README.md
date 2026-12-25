@@ -4,6 +4,8 @@
 
 A very fast 3D viewer for macOS and Windows: open or drop a **STEP** (`.step`, `.stp`), **Parasolid** (`.x_t`), **glTF binary** (`.glb`) or **STL** (`.stl`) model, or a **DXF** drawing (`.dxf`), and see it in 3D. It is written in Rust, from the parser to the renderer (Metal on macOS, DirectX 12 on Windows).
 
+**[Download it](https://daisy.express/stepper/)**, or **[open a file online](https://daisy.express/stepper/online/)** without installing anything. Stepper is made by [DaisyAI](https://daisy.express/).
+
 ## Install
 
 Downloads are on the [Releases](https://github.com/saoron/stepper/releases) page.
@@ -31,6 +33,17 @@ cargo build --release -p stepper --target x86_64-pc-windows-gnu
 ```
 
 On Windows itself, `cargo build --release -p stepper` works with the usual MSVC toolchain.
+
+### In the browser
+
+The file readers also compile to WebAssembly (`crates/web`), which is how [Stepper online](https://daisy.express/stepper/online/) opens files without uploading them:
+
+```sh
+rustup target add wasm32-wasip1
+scripts/web.sh            # builds dist/stepper.wasm
+```
+
+Browsers give it one thread, so an 84 MB STEP board loads in about 0.5 s there, against 50 ms in the app. The page itself (WebGL) is in the Daisy repository.
 
 ### Releases
 
@@ -151,6 +164,7 @@ The server reads only the files it is asked for, and writes only `save_to` image
 | `crates/stl` | STL reader (ASCII and binary): solids, facet colours |
 | `crates/loader` | format detection, tessellation, scene flattening |
 | `crates/app` | the viewer (winit + wgpu on Metal / DirectX 12 + egui), and its MCP server (`stepper --mcp`) |
+| `crates/web` | the loaders as a WebAssembly module, for Stepper online |
 | `crates/cli` | `stepper-bench` headless loader and benchmark |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design decisions and measurements.

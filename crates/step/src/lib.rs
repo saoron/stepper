@@ -66,8 +66,12 @@ pub fn read(buf: &[u8]) -> Result<(Model, StepTimings), StepError> {
     let model = build::build_model(&db);
     let t2 = Instant::now();
     let n = db.ents.len();
-    // Dropping millions of small allocations is surprisingly slow; do it off-thread.
+    // Dropping millions of small allocations is surprisingly slow; do it off-thread
+    // (the browser build has no threads).
+    #[cfg(not(target_family = "wasm"))]
     std::thread::spawn(move || drop(db));
+    #[cfg(target_family = "wasm")]
+    drop(db);
     Ok((
         model,
         StepTimings {

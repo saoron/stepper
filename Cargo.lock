@@ -2865,6 +2865,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "stepper-web"
+version = "0.7.0"
+dependencies = [
+ "stepper-loader",
+]
+
+[[package]]
 name = "stepper-xt"
 version = "0.7.0"
 dependencies = [

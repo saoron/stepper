@@ -1,0 +1,12 @@
+[package]
+name = "stepper-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stepper's file readers for the browser: a WebAssembly module that turns a CAD file into buffers for WebGL"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+stepper-loader.workspace = true
