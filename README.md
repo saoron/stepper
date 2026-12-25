@@ -160,3 +160,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design decisions and measur
 The logo and palette live in `packaging/`: `logo.svg` (mark and wordmark) and `mark.svg` (mark only). `python3 packaging/make_assets.py` renders the app icon (`packaging/icon.png`) and the in-app images (`crates/app/assets/`) from them; it needs `rsvg-convert` and Pillow. The UI look (colors, white cards) is in `crates/app/src/theme.rs`, the viewport backgrounds in `crates/app/src/brand.rs`.
 
 The disk image's "Drag Stepper to Applications" window is in `packaging/dmg/`, made by `packaging/make_dmg_layout.py` and packed by `scripts/dmg.sh`.
+
+## License
+
+Stepper is open source under the [MIT License](LICENSE). You can use, change, share and sell it, including in commercial and closed-source products.
+
+**If you copy it, credit it:** keep the copyright notice and the license text with any copy of Stepper or substantial part of its code. For example:
+
+> Includes code from [Stepper](https://github.com/saoron/stepper), Copyright (c) 2026 Yossi Neiman, MIT License.
+
+Code derived from other projects is listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

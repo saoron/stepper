@@ -6,7 +6,8 @@
 //! Written from the bitstream appendix of the two extension specifications.
 //! It follows the scalar reference decoder in meshoptimizer (MIT licence,
 //! copyright Arseny Kapoulkine) step for step, so it accepts the same
-//! streams and produces the same bytes.
+//! streams and produces the same bytes. Its licence is in
+//! THIRD-PARTY-NOTICES.md.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {

@@ -141,6 +141,13 @@ jobs:
             echo "::error::No Developer ID Application identity in MACOS_CERTIFICATE_P12"
             exit 1
           fi
+          # Keep the signer's name and team out of the public logs.
+          name=${id#Developer ID Application: }
+          team=${name##*\(}
+          echo "::add-mask::$id"
+          echo "::add-mask::$name"
+          echo "::add-mask::${name% \(*}"
+          echo "::add-mask::${team%\)}"
           echo "SIGN_ID=$id" >> "$GITHUB_ENV"
           echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
