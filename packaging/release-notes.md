@@ -3,7 +3,8 @@
 
 ## What's new
 
-- **STL files.** Stepper now opens ASCII and binary `.stl` models: from the Open dialog, by drag and drop, from Finder's "Open With", and through the MCP tools. An ASCII file with several solids gets a part for each, and facet colours in binary files are shown. STL does not record units, so sizes are read as millimetres, with Z up.
+- **Section view.** Press S, or the new toolbar button, to cut the model open along X, Y or Z. Slide the plane or type its position, flip the side that is removed, or combine planes to cut out just a corner. Cut parts are filled in their own colour, hatched and outlined, and can be clicked like any other face. The MCP `render` tool has a matching `section` option.
+- **Updates.** Stepper now looks for new versions itself and shows a button in the toolbar when there is one. One click downloads and installs it in the background, then restarts with your file and view as you left them. **Check for updates…** in the settings menu checks at once, and automatic checks can be switched off there. Earlier versions cannot do this, so this one still has to be downloaded by hand.
 
 ## Install
 
