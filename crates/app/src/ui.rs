@@ -860,6 +860,13 @@ fn planes(ui: &mut egui::Ui, app: &AppState) {
         .with_clip_rect(area);
     let ppp = ui.ctx().pixels_per_point();
     let blue = Color32::from_rgb(0x1f, 0x4f, 0xb8);
+    // On white, to be read over any part.
+    let label = |at: egui::Pos2, align: egui::Align2, text: String, color: Color32| {
+        let text = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), color);
+        let r = align.anchor_size(at, text.size() + vec2(12.0, 6.0));
+        painter.rect_filled(r, 7.0, Color32::WHITE);
+        painter.galley(r.min + vec2(6.0, 3.0), text, color);
+    };
     for p in app.style.planes.iter().flatten() {
         // At the corner highest on the screen.
         let corner = p
@@ -868,13 +875,7 @@ fn planes(ui: &mut egui::Ui, app: &AppState) {
             .filter_map(|c| app.project(*c))
             .min_by(|a, b| a.y.total_cmp(&b.y));
         if let Some(c) = corner {
-            painter.text(
-                egui::pos2(c.x / ppp, c.y / ppp) + vec2(0.0, -4.0),
-                egui::Align2::CENTER_BOTTOM,
-                crate::planes::NAMES[p.axis],
-                egui::FontId::proportional(11.5),
-                blue,
-            );
+            label(egui::pos2(c.x / ppp, c.y / ppp) + vec2(0.0, -4.0), egui::Align2::CENTER_BOTTOM, crate::planes::NAMES[p.axis].into(), blue);
         }
     }
     let over = app.dragged_plane().or_else(|| {
@@ -897,13 +898,7 @@ fn planes(ui: &mut egui::Ui, app: &AppState) {
         }
         if hot {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            painter.text(
-                b + vec2(12.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                format!("{:.2} mm", app.style.section.cuts[axis].at),
-                egui::FontId::proportional(12.5),
-                theme::TEXT,
-            );
+            label(b + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, format!("{:.2} mm", app.style.section.cuts[axis].at), theme::TEXT);
         }
     }
 }
