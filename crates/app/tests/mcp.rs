@@ -198,6 +198,30 @@ fn session() {
     ));
     assert!(err && text.contains("there is no image 3"), "{text}");
 
+    // Cut through the middle, seen from the front: the knob's section, on
+    // the plane, inside the cover. Whole, the cover is what is hit.
+    let front = |section: &str| {
+        format!(r#"{{"file":"{glb}","view":"front","projection":"ortho","width":320,"height":240{section}}}"#)
+    };
+    let (err, text, whole) = content(&c.call("render", &front("")));
+    assert!(!err, "{text}");
+    let (err, text, cut) = content(&c.call("render", &front(r#","hide":["cover"],"section":"-y=1""#)));
+    assert!(!err, "{text}");
+    assert!(text.contains("Cut away: Y < 1 mm."), "{text}");
+    let differ = (0..240)
+        .flat_map(|y| (0..320).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixel(&whole[0], x, y) != pixel(&cut[0], x, y))
+        .count();
+    assert!(differ > 1000, "{differ}");
+    let (err, text, _) = content(&c.call(
+        "pick",
+        &format!(r#"{{"file":"{glb}","points":[[160,110]]}}"#),
+    ));
+    assert!(!err, "{text}");
+    assert!(text.contains("#5 Knob") && text.contains(", 1, "), "{text}");
+    let (err, text, _) = content(&c.call("render", &front(r#","section":"q=3""#)));
+    assert!(err && text.contains("section must be planes"), "{text}");
+
     // A drawing renders in plan view.
     let (err, text, images) = content(&c.call(
         "render",

@@ -2,14 +2,19 @@
 //! rendering with MSAA, and single-pixel id/depth picking.
 
 use crate::camera::Camera;
+use crate::section::{self, Section};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3};
-use std::sync::Arc;
+use rayon::prelude::*;
+use std::sync::{Arc, OnceLock};
 use stepper_loader::Scene;
+use stepper_loader::stepper_kernel::mesh::{Mesh, Solid};
 use wgpu::util::DeviceExt;
 
 pub const SAMPLES: u32 = 4;
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Sums over the solids cut at each pixel (see the shaders).
+const COUNT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 pub const FLAG_HIDDEN: u32 = 1;
 pub const FLAG_SELECTED: u32 = 2;
@@ -73,6 +78,8 @@ struct Globals {
     bg_bottom: [f32; 4],
     /// x: explode amount (scales the per-object offsets).
     explode: [f32; 4],
+    cut: [[f32; 4]; 3],
+    lens: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +105,8 @@ pub struct GpuModel {
     ibuf: wgpu::Buffer,
     lbuf: Option<wgpu::Buffer>,
     inst: wgpu::Buffer,
+    /// Per vertex, for cut faces (see `Caps`); filled in after loading.
+    caps: Arc<OnceLock<wgpu::Buffer>>,
     opaque: Vec<Draw>,
     transparent: Vec<Draw>,
     lines: Vec<LineDraw>,
@@ -357,6 +366,7 @@ impl GpuModel {
             ibuf,
             lbuf,
             inst,
+            caps: Default::default(),
             opaque,
             transparent,
             lines: line_draws,
@@ -370,6 +380,64 @@ impl GpuModel {
 
     pub fn draw_calls(&self) -> usize {
         self.opaque.len() + self.transparent.len() + self.lines.len() + self.wires.len()
+    }
+}
+
+/// Works out what fills the cut faces of a section view: which vertices bound
+/// solids, and in what colour. That takes too long to hold up a file being
+/// opened, so it runs afterwards, on the CPU meshes the GPU no longer needs.
+pub struct Caps {
+    meshes: Vec<Mesh>,
+    /// Per instance: its mesh, and whether it is mirrored.
+    instances: Vec<(u32, bool)>,
+    device: wgpu::Device,
+    out: Arc<OnceLock<wgpu::Buffer>>,
+}
+
+impl Caps {
+    /// Takes the meshes out of `scene`, which `model` was built from.
+    pub fn new(device: &wgpu::Device, scene: &mut Scene, model: &GpuModel) -> Caps {
+        Caps {
+            meshes: std::mem::take(&mut scene.meshes),
+            instances: scene
+                .instances
+                .iter()
+                .map(|i| (i.mesh, i.transform.determinant() < 0.0))
+                .collect(),
+            device: device.clone(),
+            out: model.caps.clone(),
+        }
+    }
+
+    pub fn build(self) {
+        let solids: Vec<Vec<Solid>> = self.meshes.par_iter().map(|m| m.solids()).collect();
+        let mut uses = vec![0u32; self.meshes.len()];
+        for (m, _) in &self.instances {
+            uses[*m as usize] += 1;
+        }
+        // Colour, and in alpha the winding: 0 open, 1 inward, 2 outward.
+        let pack = |s: &Solid, turned: bool| {
+            let sign = if turned { -s.sign } else { s.sign };
+            s.color & 0xff_ffff | [1, 0, 2][(sign + 1) as usize] << 24
+        };
+        // In the order `GpuModel::build` lays vertices out: meshes used once,
+        // by instance (in world space, where a mirrored one winds the other
+        // way), then the shared ones.
+        let mut v: Vec<u32> = Vec::new();
+        for &(m, mirrored) in self.instances.iter().filter(|i| uses[i.0 as usize] == 1) {
+            v.extend(solids[m as usize].iter().map(|s| pack(s, mirrored)));
+        }
+        for (s, _) in solids.iter().zip(&uses).filter(|(_, n)| **n > 1) {
+            v.extend(s.iter().map(|s| pack(s, false)));
+        }
+        if v.is_empty() {
+            v.push(0);
+        }
+        let _ = self.out.set(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("caps"),
+            contents: bytemuck::cast_slice(&v),
+            usage: wgpu::BufferUsages::VERTEX,
+        }));
     }
 }
 
@@ -540,6 +608,7 @@ pub struct Style {
     pub background_bottom: [f32; 3],
     /// Explode amount, 0..1: scales the offsets given to `set_offsets`.
     pub explode: f32,
+    pub section: Section,
 }
 
 impl Default for Style {
@@ -550,6 +619,7 @@ impl Default for Style {
             background_top: crate::brand::VIEW_TOP,
             background_bottom: crate::brand::VIEW_BOTTOM,
             explode: 0.0,
+            section: Section::default(),
         }
     }
 }
@@ -561,6 +631,10 @@ pub struct Renderer {
     flags_cap: u64,
     offsets: wgpu::Buffer,
     offsets_cap: u64,
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    /// The section view's pipelines, made when it is first used.
+    cut: Option<CutPipelines>,
     bgl: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     pick_bind: wgpu::BindGroup,
@@ -588,6 +662,244 @@ fn srgb_to_linear(c: f32) -> f32 {
         ((c + 0.055) / 1.055).powf(2.4)
     }
 }
+
+/// Vertex buffers: mesh vertices, line vertices, and instances.
+fn vertex_layouts() -> [wgpu::VertexBufferLayout<'static>; 3] {
+    const MESH: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 2 => Unorm8x4, 3 => Uint32];
+    const LINE: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
+    const INST: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32];
+    [
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &MESH,
+        },
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<LineVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &LINE,
+        },
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<InstanceRaw>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &INST,
+        },
+    ]
+}
+
+fn depth(write: bool, cmp: wgpu::CompareFunction) -> Option<wgpu::DepthStencilState> {
+    Some(wgpu::DepthStencilState {
+        format: DEPTH,
+        depth_write_enabled: Some(write),
+        depth_compare: Some(cmp),
+        stencil: Default::default(),
+        bias: Default::default(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    vs: &str,
+    fs: &str,
+    buffers: &[Option<wgpu::VertexBufferLayout>],
+    topology: wgpu::PrimitiveTopology,
+    depth_stencil: Option<wgpu::DepthStencilState>,
+    targets: &[Option<wgpu::ColorTargetState>],
+    multisample: wgpu::MultisampleState,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vs),
+            compilation_options: Default::default(),
+            buffers,
+        },
+        primitive: wgpu::PrimitiveState {
+            topology,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil,
+        multisample,
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs),
+            compilation_options: Default::default(),
+            targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// What the section view draws with: the usual passes with the removed side
+/// dropped, the pass that counts the solids cut at each pixel, and the caps.
+struct CutPipelines {
+    mesh: wgpu::RenderPipeline,
+    mesh_transparent: wgpu::RenderPipeline,
+    line: wgpu::RenderPipeline,
+    ghost: wgpu::RenderPipeline,
+    ghost_line: wgpu::RenderPipeline,
+    pick: wgpu::RenderPipeline,
+    pick_line: wgpu::RenderPipeline,
+    count: wgpu::RenderPipeline,
+    cap: wgpu::RenderPipeline,
+    counts_bgl: wgpu::BindGroupLayout,
+    /// The window-sized counts, and the 1x1 ones for picking.
+    counts: Option<Counts>,
+    pick_counts: Counts,
+}
+
+struct Counts {
+    size: (u32, u32),
+    color: wgpu::Texture,
+    id: wgpu::Texture,
+    bind: wgpu::BindGroup,
+}
+
+impl Counts {
+    fn new(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, size: (u32, u32)) -> Counts {
+        let tex = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COUNT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let (color, id) = (tex("cut colour"), tex("cut id"));
+        let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cut counts"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view(&color)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view(&id)),
+                },
+            ],
+        });
+        Counts { size, color, id, bind }
+    }
+}
+
+impl CutPipelines {
+    fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        bgl: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+    ) -> CutPipelines {
+        use wgpu::CompareFunction::{Greater, GreaterEqual};
+        let [mesh_v, line_v, inst_v] = vertex_layouts();
+        const CAP: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![8 => Uint32];
+        let caps = wgpu::VertexBufferLayout {
+            array_stride: 4,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &CAP,
+        };
+        let counted = [Some(mesh_v.clone()), Some(inst_v.clone()), Some(caps)];
+        let (meshes, lines) = ([Some(mesh_v), Some(inst_v.clone())], [Some(line_v), Some(inst_v)]);
+        let ms = wgpu::MultisampleState {
+            count: SAMPLES,
+            ..Default::default()
+        };
+        let target = |format, blend| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        };
+        let opaque = [target(format, None)];
+        let blend = [target(format, Some(wgpu::BlendState::ALPHA_BLENDING))];
+        let ids = [target(wgpu::TextureFormat::R32Uint, None)];
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let sum = target(COUNT, Some(wgpu::BlendState { color: add, alpha: add }));
+        let sums = [sum.clone(), sum];
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let counts_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cut counts"),
+            entries: &[texture(0), texture(1)],
+        });
+        let cap_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cap"),
+            bind_group_layouts: &[Some(bgl), Some(&counts_bgl)],
+            immediate_size: 0,
+        });
+        let tri = wgpu::PrimitiveTopology::TriangleList;
+        let list = wgpu::PrimitiveTopology::LineList;
+        let make = |label: &str, vs: &str, fs: &str, buffers: &[_], topology, depth, targets: &[_], ms| {
+            make_pipeline(device, shader, layout, label, vs, fs, buffers, topology, depth, targets, ms)
+        };
+        let one = wgpu::MultisampleState::default();
+        CutPipelines {
+            mesh: make("cut mesh", "vs_mesh", "fs_mesh_cut", &meshes, tri, depth(true, Greater), &opaque, ms),
+            mesh_transparent: make("cut mesh-transparent", "vs_mesh", "fs_mesh_cut", &meshes, tri, depth(false, Greater), &blend, ms),
+            line: make("cut lines", "vs_line", "fs_line_cut", &lines, list, depth(false, GreaterEqual), &opaque, ms),
+            ghost: make("cut ghost", "vs_ghost", "fs_ghost_cut", &meshes, tri, depth(false, Greater), &blend, ms),
+            ghost_line: make("cut ghost-lines", "vs_ghost_line", "fs_ghost_line_cut", &lines, list, depth(false, GreaterEqual), &blend, ms),
+            pick: make("cut pick", "vs_pick", "fs_pick_cut", &meshes, tri, depth(true, Greater), &ids, one),
+            pick_line: make("cut pick-lines", "vs_pick_line", "fs_pick_cut", &lines, list, depth(true, Greater), &ids, one),
+            count: make("cut count", "vs_count", "fs_count", &counted, tri, None, &sums, one),
+            cap: make_pipeline(device, shader, &cap_layout, "cap", "vs_bg", "fs_cap", &[], tri, depth(true, Greater), &blend, ms),
+            pick_counts: Counts::new(device, &counts_bgl, (1, 1)),
+            counts: None,
+            counts_bgl,
+        }
+    }
+}
+
+/// A half float's value (the sums picking reads back).
+fn half(b: [u8; 2]) -> f32 {
+    let h = u16::from_le_bytes(b);
+    let (e, m) = ((h >> 10 & 31) as i32, (h & 1023) as f32);
+    let v = match e {
+        0 => m * 2f32.powi(-24),
+        _ => (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+    };
+    if h >> 15 == 1 { -v } else { v }
+}
+
+/// Bytes between the two pixels of a pick readback.
+const READ_ROW: u64 = 256;
 
 impl Renderer {
     pub fn new(gpu: &Gpu) -> Renderer {
@@ -655,33 +967,10 @@ impl Renderer {
             immediate_size: 0,
         });
 
-        let inst_layout = wgpu::VertexBufferLayout {
-            array_stride: size_of::<InstanceRaw>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32],
-        };
-        let mesh_layout = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 2 => Unorm8x4, 3 => Uint32],
-        };
-        let line_layout = wgpu::VertexBufferLayout {
-            array_stride: size_of::<LineVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 2 => Unorm8x4, 3 => Uint32],
-        };
+        let [mesh_layout, line_layout, inst_layout] = vertex_layouts();
         let ms = wgpu::MultisampleState {
             count: SAMPLES,
             ..Default::default()
-        };
-        let depth = |write: bool, cmp| {
-            Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(write),
-                depth_compare: Some(cmp),
-                stencil: Default::default(),
-                bias: Default::default(),
-            })
         };
         let color = |blend: Option<wgpu::BlendState>| {
             [Some(wgpu::ColorTargetState {
@@ -701,31 +990,10 @@ impl Renderer {
                         depth_stencil,
                         targets: &[Option<wgpu::ColorTargetState>],
                         multisample| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil,
+            make_pipeline(
+                device, &shader, &layout, label, vs, fs, buffers, topology, depth_stencil, targets,
                 multisample,
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let tri = wgpu::PrimitiveTopology::TriangleList;
         let mesh = pipeline(
@@ -837,7 +1105,7 @@ impl Renderer {
         let pick_depth = pick_tex(DEPTH, "pick depth");
         let pick_read = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("pick readback"),
-            size: 512,
+            size: 2 * READ_ROW,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -858,6 +1126,9 @@ impl Renderer {
             flags_cap,
             offsets,
             offsets_cap,
+            shader,
+            layout,
+            cut: None,
             bgl,
             bind,
             pick_bind,
@@ -960,7 +1231,7 @@ impl Renderer {
         }
     }
 
-    fn globals_for(&self, cam: &Camera, vp: Mat4, style: &Style) -> Globals {
+    fn globals_for(&self, cam: &Camera, vp: Mat4, style: &Style, viewport_h: f32) -> Globals {
         let fwd = cam.forward();
         let up = cam.up();
         let right = cam.right();
@@ -990,13 +1261,97 @@ impl Renderer {
             bg_top: lin(style.background_top),
             bg_bottom: lin(style.background_bottom),
             explode: [style.explode, 0.0, 0.0, 0.0],
+            cut: style.section.planes(cut_eps(cam)),
+            lens: {
+                let ty = (cam.fov_y * 0.5).tan();
+                let half = if cam.ortho { ty * cam.dist } else { ty };
+                let pixel = 2.0 * half / viewport_h.max(1.0);
+                // Hatch lines about 16 pixels apart at the target, in steps
+                // of two so they stay put on the part while zooming.
+                let at_target = if cam.ortho { pixel } else { pixel * cam.dist };
+                let spacing = (at_target * 22.0).max(1e-9).log2().round().exp2();
+                [half * cam.aspect, half, spacing, pixel]
+            },
+        }
+    }
+
+    /// Get the section view ready (its pipelines, and targets of the size
+    /// drawn), and count the solids cut at each pixel.
+    fn count_pass(&mut self, enc: &mut wgpu::CommandEncoder, gpu: &Gpu, style: &Style) {
+        if !style.section.active() || self.model.is_none() {
+            return;
+        }
+        self.ready_cut(gpu);
+        let cut = self.cut.as_mut().unwrap();
+        let size = (gpu.config.width, gpu.config.height);
+        if cut.counts.as_ref().is_none_or(|c| c.size != size) {
+            cut.counts = Some(Counts::new(&gpu.device, &cut.counts_bgl, size));
+        }
+        self.draw_counts(enc, self.cut.as_ref().unwrap().counts.as_ref().unwrap(), &self.bind);
+    }
+
+    fn ready_cut(&mut self, gpu: &Gpu) {
+        if self.cut.is_none() {
+            self.cut = Some(CutPipelines::new(
+                &gpu.device,
+                &self.shader,
+                &self.layout,
+                &self.bgl,
+                gpu.config.format,
+            ));
+        }
+    }
+
+    fn draw_counts(&self, enc: &mut wgpu::CommandEncoder, to: &Counts, bind: &wgpu::BindGroup) {
+        let (Some(m), Some(cut)) = (&self.model, &self.cut) else { return };
+        // Not worked out yet: clear only, and cuts show no faces for now.
+        let caps = m.caps.get();
+        let views = [&to.color, &to.id].map(|t| t.create_view(&Default::default()));
+        let targets = [0, 1].map(|i| {
+            Some(wgpu::RenderPassColorAttachment {
+                view: &views[i],
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        });
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cut count"),
+            color_attachments: &targets,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let Some(caps) = caps else { return };
+        pass.set_vertex_buffer(2, caps.slice(..));
+        pass.set_pipeline(&cut.count);
+        pass.set_bind_group(0, bind, &[]);
+        pass.set_vertex_buffer(0, m.vbuf.slice(..));
+        pass.set_vertex_buffer(1, m.inst.slice(..));
+        pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        for d in m.opaque.iter().chain(&m.transparent) {
+            pass.draw_indexed(
+                d.first_index..d.first_index + d.index_count,
+                d.base_vertex,
+                d.first_instance..d.first_instance + d.instance_count,
+            );
         }
     }
 
     fn draw_model(&self, pass: &mut wgpu::RenderPass<'_>, style: &Style) {
         let Some(m) = &self.model else { return };
+        // Cut open, or the plain pipelines.
+        let cut = self.cut.as_ref().filter(|_| style.section.active());
+        let (mesh, mesh_transparent, line, ghost, ghost_line) = match cut {
+            Some(c) => (&c.mesh, &c.mesh_transparent, &c.line, &c.ghost, &c.ghost_line),
+            None => (&self.mesh, &self.mesh_transparent, &self.line, &self.ghost, &self.ghost_line),
+        };
         pass.set_vertex_buffer(1, m.inst.slice(..));
-        pass.set_pipeline(&self.mesh);
+        pass.set_pipeline(mesh);
         pass.set_vertex_buffer(0, m.vbuf.slice(..));
         pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         for d in &m.opaque {
@@ -1006,8 +1361,16 @@ impl Renderer {
                 d.first_instance..d.first_instance + d.instance_count,
             );
         }
+        // Caps before the lines, which they hide like any face does.
+        if let Some(c) = cut
+            && let Some(counts) = &c.counts
+        {
+            pass.set_pipeline(&c.cap);
+            pass.set_bind_group(1, &counts.bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
         if let Some(lb) = &m.lbuf {
-            pass.set_pipeline(&self.line);
+            pass.set_pipeline(line);
             pass.set_vertex_buffer(0, lb.slice(..));
             let edges = if style.edges { &m.lines[..] } else { &[] };
             for d in edges.iter().chain(&m.wires) {
@@ -1018,7 +1381,7 @@ impl Renderer {
             }
         }
         if !m.transparent.is_empty() {
-            pass.set_pipeline(&self.mesh_transparent);
+            pass.set_pipeline(mesh_transparent);
             pass.set_vertex_buffer(0, m.vbuf.slice(..));
             for d in &m.transparent {
                 pass.draw_indexed(
@@ -1029,7 +1392,7 @@ impl Renderer {
             }
         }
         if style.ghosts && self.any_hidden {
-            pass.set_pipeline(&self.ghost);
+            pass.set_pipeline(ghost);
             pass.set_vertex_buffer(0, m.vbuf.slice(..));
             for d in m.opaque.iter().chain(&m.transparent) {
                 pass.draw_indexed(
@@ -1039,7 +1402,7 @@ impl Renderer {
                 );
             }
             if let Some(lb) = &m.lbuf {
-                pass.set_pipeline(&self.ghost_line);
+                pass.set_pipeline(ghost_line);
                 pass.set_vertex_buffer(0, lb.slice(..));
                 let edges = if style.edges { &m.lines[..] } else { &[] };
                 for d in edges.iter().chain(&m.wires) {
@@ -1107,7 +1470,7 @@ impl Renderer {
             _ => return false,
         };
         let view = frame.texture.create_view(&Default::default());
-        let g = self.globals_for(cam, cam.view_proj(), style);
+        let g = self.globals_for(cam, cam.view_proj(), style, gpu.config.height as f32);
         gpu.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -1123,6 +1486,7 @@ impl Renderer {
         let cmds = self
             .egui
             .update_buffers(&gpu.device, &gpu.queue, &mut enc, egui_prims, &screen);
+        self.count_pass(&mut enc, gpu, style);
         {
             let mut pass = main_pass(&mut enc, gpu, &view).forget_lifetime();
             pass.set_bind_group(0, &self.bind, &[]);
@@ -1178,7 +1542,7 @@ impl Renderer {
             view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        let g = self.globals_for(cam, cam.view_proj(), style);
+        let g = self.globals_for(cam, cam.view_proj(), style, gpu.config.height as f32);
         gpu.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         let mut enc = gpu.device.create_command_encoder(&Default::default());
@@ -1189,6 +1553,7 @@ impl Renderer {
         let cmds = self
             .egui
             .update_buffers(&gpu.device, &gpu.queue, &mut enc, prims, &screen);
+        self.count_pass(&mut enc, gpu, style);
         {
             let mut pass = main_pass(&mut enc, gpu, &view).forget_lifetime();
             pass.set_bind_group(0, &self.bind, &[]);
@@ -1240,10 +1605,11 @@ impl Renderer {
         for _ in 0..n {
             let pivot = cam.target;
             cam.orbit(Vec2::new(6.0, 1.5), gpu.config.height as f32, pivot);
-            let g = self.globals_for(cam, cam.view_proj(), style);
+            let g = self.globals_for(cam, cam.view_proj(), style, gpu.config.height as f32);
             gpu.queue
                 .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
             let mut enc = gpu.device.create_command_encoder(&Default::default());
+            self.count_pass(&mut enc, gpu, style);
             {
                 let mut pass = main_pass(&mut enc, gpu, &view);
                 pass.set_bind_group(0, &self.bind, &[]);
@@ -1282,6 +1648,7 @@ impl Renderer {
                 * Mat4::from_translation(Vec3::new(-ndc.x, -ndc.y, 0.0))
                 * cam.view_proj()
         };
+        let cap = self.pick_cap(gpu, cam, style, window(1.0), ndc);
         let hit = self
             .pick_pass(gpu, cam, style, window(1.0), false)
             .or_else(|| {
@@ -1289,8 +1656,54 @@ impl Renderer {
                     .then(|| self.pick_pass(gpu, cam, style, window(PICK_LINE_PX), true))
                     .flatten()
             });
-        let (id, depth) = hit?;
-        Some((id, cam.unproject(ndc, depth)))
+        let hit = hit.map(|(id, depth)| (id, cam.unproject(ndc, depth)));
+        match (cap, hit) {
+            // A cut face, unless something stands in front of it. Where
+            // solids overlap its id is unclear: take what is just behind.
+            (Some((id, p)), hit) => {
+                let far = |q: Vec3| (q - p).dot(cam.forward()) > -cut_eps(cam);
+                match hit {
+                    Some(h) if !far(h.1) => Some(h),
+                    _ => id.or(hit.map(|h| h.0)).map(|id| (id, p)),
+                }
+            }
+            (None, hit) => hit,
+        }
+    }
+
+    /// The cut face under a pixel: the point on it, and the part cut there
+    /// (none if several overlap).
+    fn pick_cap(
+        &mut self,
+        gpu: &Gpu,
+        cam: &Camera,
+        style: &Style,
+        vp: Mat4,
+        ndc: Vec2,
+    ) -> Option<(Option<u32>, Vec3)> {
+        if !style.section.active() {
+            return None;
+        }
+        let (o, d) = cam.ray(ndc);
+        let from = if cam.ortho { f32::NEG_INFINITY } else { 0.0 };
+        let t = section::exit(&style.section.planes(cut_eps(cam)), o, d, from)?;
+        self.ready_cut(gpu);
+        let g = self.globals_for(cam, vp, style, 1.0);
+        gpu.queue
+            .write_buffer(&self.pick_globals, 0, bytemuck::bytes_of(&g));
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let to = &self.cut.as_ref()?.pick_counts;
+        self.draw_counts(&mut enc, to, &self.pick_bind);
+        let all = wgpu::TextureAspect::All;
+        let (color, id) = self.read_pixels(gpu, enc, (&to.color, all), (&to.id, all))?;
+        let n = half([color[6], color[7]]).round();
+        if n < 1.0 {
+            return None;
+        }
+        let digit = |k: usize| half([id[2 * k], id[2 * k + 1]]).round() as u32;
+        let id = (n == 1.0).then(|| digit(0) | digit(1) << 7 | digit(2) << 14);
+        let known = |id: &u32| (1..self.model.as_ref().map_or(0, |m| m.id_count)).contains(id);
+        Some((id.filter(known), o + d * t))
     }
 
     fn pick_pass(
@@ -1302,7 +1715,7 @@ impl Renderer {
         lines: bool,
     ) -> Option<(u32, f32)> {
         let m = self.model.as_ref()?;
-        let g = self.globals_for(cam, vp, style);
+        let g = self.globals_for(cam, vp, style, 1.0);
         gpu.queue
             .write_buffer(&self.pick_globals, 0, bytemuck::bytes_of(&g));
         let cv = self.pick_color.create_view(&Default::default());
@@ -1332,11 +1745,12 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            let cut = self.cut.as_ref().filter(|_| style.section.active());
             pass.set_bind_group(0, &self.pick_bind, &[]);
             pass.set_vertex_buffer(1, m.inst.slice(..));
             if lines {
                 let Some(lb) = &m.lbuf else { return None };
-                pass.set_pipeline(&self.pick_line);
+                pass.set_pipeline(cut.map_or(&self.pick_line, |c| &c.pick_line));
                 pass.set_vertex_buffer(0, lb.slice(..));
                 for d in &m.wires {
                     pass.draw(
@@ -1345,7 +1759,7 @@ impl Renderer {
                     );
                 }
             } else {
-                pass.set_pipeline(&self.pick);
+                pass.set_pipeline(cut.map_or(&self.pick, |c| &c.pick));
                 pass.set_vertex_buffer(0, m.vbuf.slice(..));
                 pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 for d in m.opaque.iter().chain(&m.transparent) {
@@ -1357,10 +1771,32 @@ impl Renderer {
                 }
             }
         }
-        let copy = |enc: &mut wgpu::CommandEncoder, tex: &wgpu::Texture, aspect, offset| {
+        let (id, depth) = self.read_pixels(
+            gpu,
+            enc,
+            (&self.pick_color, wgpu::TextureAspect::All),
+            (&self.pick_depth, wgpu::TextureAspect::DepthOnly),
+        )?;
+        let id = u32::from_le_bytes(id[..4].try_into().unwrap());
+        let depth = f32::from_le_bytes(depth[..4].try_into().unwrap());
+        if id == 0 || depth <= 0.0 {
+            return None;
+        }
+        Some((id, depth))
+    }
+
+    /// Submit `enc` and read back the one pixel of two 1x1 textures.
+    fn read_pixels(
+        &self,
+        gpu: &Gpu,
+        mut enc: wgpu::CommandEncoder,
+        a: (&wgpu::Texture, wgpu::TextureAspect),
+        b: (&wgpu::Texture, wgpu::TextureAspect),
+    ) -> Option<([u8; 8], [u8; 8])> {
+        for ((texture, aspect), offset) in [(a, 0), (b, READ_ROW)] {
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
-                    texture: tex,
+                    texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect,
@@ -1369,7 +1805,7 @@ impl Renderer {
                     buffer: &self.pick_read,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset,
-                        bytes_per_row: Some(256),
+                        bytes_per_row: Some(READ_ROW as u32),
                         rows_per_image: Some(1),
                     },
                 },
@@ -1379,14 +1815,7 @@ impl Renderer {
                     depth_or_array_layers: 1,
                 },
             );
-        };
-        copy(&mut enc, &self.pick_color, wgpu::TextureAspect::All, 0);
-        copy(
-            &mut enc,
-            &self.pick_depth,
-            wgpu::TextureAspect::DepthOnly,
-            256,
-        );
+        }
         gpu.queue.submit([enc.finish()]);
         let slice = self.pick_read.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
@@ -1394,21 +1823,19 @@ impl Renderer {
             submission_index: None,
             timeout: Some(std::time::Duration::from_millis(500)),
         });
-        let (id, depth) = {
-            let Ok(data) = slice.get_mapped_range() else {
-                self.pick_read.unmap();
-                return None;
-            };
-            let id = u32::from_le_bytes(data[0..4].try_into().unwrap());
-            let depth = f32::from_le_bytes(data[256..260].try_into().unwrap());
-            (id, depth)
-        };
+        let out = slice.get_mapped_range().ok().map(|data| {
+            let at = |o: usize| data[o..o + 8].try_into().unwrap();
+            (at(0), at(READ_ROW as usize))
+        });
         self.pick_read.unmap();
-        if id == 0 || depth <= 0.0 {
-            return None;
-        }
-        Some((id, depth))
+        out
     }
+}
+
+/// How far the section planes sit off their nominal position (see
+/// `Section::planes`): far below anything visible.
+fn cut_eps(cam: &Camera) -> f32 {
+    cam.scene_radius * 2e-5
 }
 
 fn main_pass<'e>(
@@ -1524,4 +1951,16 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     wr.write_image_data(rgba).expect("PNG data to memory");
     wr.finish().expect("PNG end to memory");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::half;
+
+    #[test]
+    fn half_floats() {
+        for (bits, v) in [(0x0000u16, 0.0), (0x3c00, 1.0), (0xbc00, -1.0), (0x57f0, 127.0), (0x6800, 2048.0)] {
+            assert_eq!(half(bits.to_le_bytes()), v);
+        }
+    }
 }

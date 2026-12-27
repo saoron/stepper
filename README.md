@@ -67,8 +67,25 @@ The keys are shown the Mac way. On Windows, use Ctrl for ⌘ (redo is Ctrl+Y). T
 | Hidden parts as see-through outlines, or gone | toolbar | G |
 | Undo / redo hide, isolate, show all | toolbar, right-click menu | ⌘Z / ⇧⌘Z (or ⌃Z / ⇧⌃Z) |
 | Explode | toolbar slider; all directions or along X / Y / Z | |
+| Section view (cut the model open) | toolbar; then the card below the model | S |
 | Edges on/off, perspective/ortho | toolbar | E, P |
 | Open | drop a file, toolbar | ⌘O |
+
+### Section view
+
+Press S (or the toolbar button) to cut the model open and see inside. A card below the model has a row for each of X, Y and Z:
+
+- Click the letter to cut across that axis. The side facing you is removed; the arrows button removes the other one.
+- Move the plane with the slider, or drag or type its position in millimetres.
+- With two or three planes, only the corner they share is removed, which leaves a quarter or an eighth cut out.
+
+Cut parts are filled in their own colour, hatched and outlined, and can be clicked like any other face. Only closed solids are filled: surface models, and bodies with a large face missing, show their inside instead. Where the status bar reports skipped faces, thin stray marks can also appear on a cut.
+
+### Updates
+
+Stepper asks GitHub for its latest release when it is opened, at most every six hours. When there is a newer one, **Update** appears in the toolbar. One click downloads and installs it in the background, then restarts Stepper with the same file and view. If the new version does not start, the old one is put back.
+
+The download must match the checksum GitHub lists and, on macOS, be signed by the same developer. **Check for updates…** in the settings menu checks at once, and has a switch to turn automatic checks off. Versions up to 0.7.0 cannot update themselves: download the next one by hand.
 
 ### DXF drawings
 
@@ -145,7 +162,7 @@ The tools:
 - **`render`**: PNG images, drawn as the viewer draws them, with the X/Y/Z triad.
   - One image per view: `view`, or `views` for several in one call (`["front", "top", "iso"]`, or directions such as `[1, -1, 1]`).
   - `show_only`, `show`, `hide`, `highlight` and `frame` take node ids or names (whole names, any case, `*` and `?` as wildcards).
-  - Hidden parts stay as ghosts unless `ghosts` is false. Also `explode`, `projection`, `edges`, `axes`, `width` and `height`.
+  - Hidden parts stay as ghosts unless `ghosts` is false. Also `explode`, `section`, `projection`, `edges`, `axes`, `width` and `height`.
   - `save_to` also writes the PNG to a file.
   - The text result gives each image's view direction and screen axes, and lists any selector that matched nothing.
 - **`pick`**: the part at each of some pixels of the last render, with the 3D point hit and the part's bounding box.

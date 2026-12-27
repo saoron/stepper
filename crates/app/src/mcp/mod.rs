@@ -9,7 +9,7 @@
 //! (see `tools`), so nothing else differs between the two.
 
 pub mod install;
-mod json;
+pub mod json;
 mod tools;
 
 use json::{J, echo, obj};

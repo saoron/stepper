@@ -137,6 +137,11 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
     - Ghosts are not picked. The pass is skipped while nothing is hidden.
     - Plan view turns ghosts off, so a drawing's hidden layers stay gone.
   - Explode: each object id has an offset (its centre's distance from the assembly centre, or one axis of it, scaled so the farthest part moves 1.5× the assembly radius) in a storage buffer. The slider only changes one uniform, so dragging it costs nothing.
+  - Section view: up to three axis planes. A point is removed when it is on the removed side of all of them (`section.rs`). The fragment shaders drop those points, with a per-sample mask so the rim keeps its antialiasing.
+    - Caps need no geometry. A view ray enters the kept part where it leaves the removed region. An additive pass without depth counts, per pixel, the faces beyond that point: +1 seen from inside, -1 from outside. The sum is the number of solids cut there. Colour and object id (in base 128) are summed with the same signs into half-float targets, as whole numbers so they cancel exactly.
+    - A fullscreen pass then draws the caps at the plane's depth, hatched, with an outline where the neighbouring pixel's id differs. A pixel unlike its neighbours (a crack between two faces) takes after them. Picking runs the same count on one pixel.
+    - Which triangles bound solids comes from the divergence theorem (`Mesh::solids`): a closed surface has ∮n dA = 0 and ∮x⊗n dA = V·I. A mesh that fails is split into bodies, and faces wound against their neighbours are found. This runs after the model is on screen, on the CPU meshes that are about to be freed, so loading does not wait for it.
+    - The pipelines are made on first use. With the section view off, frames cost what they did. With it on, 1.4M triangles at 2800×1800 take 5.5 ms of GPU time instead of 1.2 ms (M1 Max).
   - The view cube and context menu are egui shapes. Cube labels are text meshes mapped onto the faces, so they turn and foreshorten with the cube.
 - **Plan view.**
   - A scene with no depth (z extent under a millionth of its width) is a flat drawing. It opens from the top, in orthographic, on a light sheet instead of the blue gradient.
@@ -159,6 +164,15 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
   - A panic in a tool becomes a tool error rather than ending the server, and the GPU is set up afresh on the next render.
   - "Install MCP" in the settings menu (`mcp/install.rs`) registers the running executable with the agents it finds. Claude Code and Codex are set up through their own CLIs, looked up in the usual install folders because an app opened from the Finder gets a bare PATH. Claude Desktop and Cursor have their JSON settings edited: other members keep their exact text, a backup is left beside the file, the new file is swapped in whole, and invalid JSON is refused. A copy running from the disk image or a translocated download is refused, since its path will not last.
   - A 104 MB STEP assembly (3,215 instances, 1.5M triangles) loads in about 200 ms; two 1024×768 views of it then render in about 50 ms. A small file's inspect takes 2 ms.
+
+- **Updates** (`crates/app/src/update.rs`, `resume.rs`).
+  - `releases/latest` of the GitHub API names the version, the zip for this system and its SHA-256. The answer is kept for six hours in Stepper's settings folder. Releases must keep the asset names `…-macOS.zip` and `…-Windows-x64.zip`, with `Stepper.app` or `Stepper.exe` at the top.
+  - Downloads use the system's `curl`, and archives `ditto` or `tar`, so there is no HTTP or TLS code in the app.
+  - The zip is unpacked in `.stepper-update` beside the app, so the swap is two renames on one volume. Windows allows renaming a running .exe, though not deleting it.
+  - On macOS the new app must pass `codesign --verify` against a requirement made from the running copy's identifier and team. A copy without a team (built from source) and Windows rely on the checksum alone.
+  - Restart: the old version writes its file, window and view to a JSON file and starts the new one with `--resume`. The new one deletes that file once its window shows the document, and only then does the old one quit. If the new process ends first, the swap is undone. If Stepper was not in front, neither is the new window.
+  - A copy run from the disk image, from Gatekeeper's translocation or from Cargo's target folder does not replace itself; it offers the web page.
+  - `scripts/update-smoke.py` runs a whole update against a local server; CI does so on both systems.
 
 ## Measured (Apple M1 Max, release build)
 
@@ -207,7 +221,10 @@ The same code builds for Windows; only the platform shell differs.
 | `STEPPER_RCLICK=fx,fy` | With capture: open the right-click menu there. |
 | `STEPPER_VIEW=x,y,z` | With capture: look from that direction, as a view cube click does. |
 | `STEPPER_HIDE=name[,name…]` | With capture: hide the tree nodes with those names first (shows the ghosts). |
-| `STEPPER_PANEL=mcp` | With capture: open the "Install MCP" window. |
+| `STEPPER_PANEL=mcp\|update` | With capture: open the "Install MCP" or "Software update" window. |
+| `STEPPER_SECTION=y,-x=12.5` | With capture or bench: section view with these planes (`-` removes the low side; without a position, through the middle). |
+| `STEPPER_UPDATE_FEED=url` | Look for updates there (JSON like GitHub's `releases/latest`), at once and without the cache. |
+| `STEPPER_UPDATE_NOW=1` | Install an update as soon as it is found, without a click. |
 | `STEPPER_EXPLODE=t[,x\|y\|z]` | With capture: explode by `t` (0–1), in all directions or along one axis. |
 | `STEPPER_BENCH=N` | Orbit for N frames on screen, then N frames offscreen (GPU-bound); print both. |
 

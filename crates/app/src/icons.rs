@@ -18,9 +18,11 @@ pub enum Icon {
     Undo,
     Redo,
     Explode,
+    Section,
     Ghost,
     Settings,
     Search,
+    Flip,
 }
 
 /// Icon color when idle.
@@ -164,6 +166,19 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                     ((p.x - rect.min.x) / s, (p.y - rect.min.y) / s)
                 }).collect::<Vec<_>>());
             }
+        }
+        Icon::Section => {
+            // A box with its front corner cut out, the cut hatched.
+            closed(&[(1.75, 1.75), (14.25, 1.75), (14.25, 8.0), (8.0, 8.0), (8.0, 14.25), (1.75, 14.25)]);
+            line(&[(1.75, 6.25), (6.25, 1.75)]);
+            line(&[(1.75, 11.0), (11.0, 1.75)]);
+            line(&[(3.25, 14.25), (8.0, 9.5)]);
+            line(&[(9.5, 8.0), (14.25, 3.25)]);
+        }
+        Icon::Flip => {
+            line(&[(8.0, 1.75), (8.0, 14.25)]);
+            line(&[(5.75, 4.5), (1.75, 8.0), (5.75, 11.5)]);
+            line(&[(10.25, 4.5), (14.25, 8.0), (10.25, 11.5)]);
         }
         Icon::Explode => {
             closed(&[(6.0, 6.0), (10.0, 6.0), (10.0, 10.0), (6.0, 10.0)]);

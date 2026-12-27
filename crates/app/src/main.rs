@@ -17,8 +17,11 @@ mod icons;
 mod macos;
 mod mcp;
 mod render;
+mod resume;
+mod section;
 mod theme;
 mod ui;
+mod update;
 
 use camera::{Camera, View};
 use glam::{Vec2, Vec3};
@@ -39,8 +42,12 @@ pub enum UserEvent {
     LaunchedEmpty,
     /// A load finished; its outcome is waiting in `LOADS`.
     Loaded,
+    /// The section view can fill its cut faces now.
+    CapsReady,
     /// An "Install MCP" finished; see `mcp::install::take_done`.
     McpInstalled,
+    /// `update::phase` changed.
+    Update,
 }
 
 pub struct LoadOutcome {
@@ -161,9 +168,15 @@ pub struct AppState {
     /// At launch, hold the first frame briefly so a document delivered by the
     /// OS can start loading before the (blocking) first drawable acquire.
     startup_hold: Option<Instant>,
+    pub update: update::Phase,
+    /// The view to go back to once the document is in (after an update).
+    resume: Option<resume::View>,
+    /// To delete once that shows: the old version waits for it.
+    resume_file: Option<PathBuf>,
 }
 
 struct App {
+    resume: Option<(PathBuf, resume::Resume)>,
     state: Option<AppState>,
     pending: Vec<PathBuf>,
     launched_empty: bool,
@@ -171,12 +184,26 @@ struct App {
 }
 
 impl AppState {
-    fn new(event_loop: &ActiveEventLoop) -> AppState {
+    fn new(event_loop: &ActiveEventLoop, resume: Option<(PathBuf, resume::Resume)>) -> AppState {
         let attrs = Window::default_attributes()
             .with_title("Stepper")
             .with_theme(Some(winit::window::Theme::Light))
             .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(480.0, 320.0));
+        // After an update, where the old version's window is.
+        let (resume_file, resume) = resume.unzip();
+        let attrs = match &resume {
+            Some(r) => {
+                let attrs = attrs.with_active(!r.background).with_maximized(r.maximized);
+                match r.window {
+                    Some((p, s)) => attrs
+                        .with_position(winit::dpi::PhysicalPosition::new(p[0], p[1]))
+                        .with_inner_size(winit::dpi::PhysicalSize::new(s[0], s[1])),
+                    None => attrs,
+                }
+            }
+            None => attrs,
+        };
         // Title bar and taskbar icons from the .exe's icon resource.
         #[cfg(windows)]
         let attrs = {
@@ -255,6 +282,9 @@ impl AppState {
             ortho_before_plan: false,
             ghosts: true,
             startup_hold: None,
+            update: update::phase(),
+            resume: resume.and_then(|r| r.view),
+            resume_file,
         }
     }
 
@@ -304,6 +334,7 @@ impl AppState {
                 self.ui.menu = None;
                 self.anim = None;
                 self.style.explode = 0.0;
+                self.style.section = Default::default();
                 self.ui.expanded.clear();
                 self.ui.filter.clear();
                 self.ui.scroll_to = None;
@@ -353,6 +384,9 @@ impl AppState {
                 };
                 // Fit after the next UI pass, once panel sizes are known.
                 self.pending_fit = true;
+                if let Some(v) = self.resume.take() {
+                    self.restore(v);
+                }
             }
             Err(e) => {
                 let name = out
@@ -372,6 +406,89 @@ impl AppState {
             }
         }
         self.window.request_redraw();
+    }
+
+    /// What the window shows, for the new version to show again.
+    fn snapshot(&self) -> resume::Resume {
+        let size = self.window.inner_size();
+        let hidden = |f: &u32| f & FLAG_HIDDEN != 0;
+        let view = self.doc.as_ref().filter(|_| self.loading.is_none()).map(|_| resume::View {
+            cam: self.anim.map_or(self.cam, |a| Camera { ortho: self.cam.ortho, ..a.to }),
+            hidden: (0..).zip(self.flags.iter().skip(1)).filter(|(_, f)| hidden(f)).map(|(i, _)| i).collect(),
+            selected: self.selected,
+            explode: self.style.explode,
+            explode_mode: ui::ExplodeMode::ALL.iter().position(|m| *m == self.ui.explode_mode).unwrap_or(0) as u32,
+            section: self.style.section,
+            edges: self.style.edges,
+            ghosts: self.ghosts,
+            tree: self.ui.show_tree,
+        });
+        resume::Resume {
+            file: self
+                .loading
+                .as_ref()
+                .map(|l| &l.0)
+                .or(self.doc.as_ref().map(|d| &d.path))
+                .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())),
+            window: self
+                .window
+                .outer_position()
+                .ok()
+                .map(|p| ([p.x, p.y], [size.width, size.height])),
+            maximized: self.window.is_maximized(),
+            background: !self.window.has_focus(),
+            view,
+        }
+    }
+
+    /// Go back to a view of the document just loaded.
+    fn restore(&mut self, v: resume::View) {
+        self.pending_fit = false;
+        self.cam = Camera { aspect: self.cam.aspect, ..v.cam };
+        for f in self.flags.iter_mut().skip(1) {
+            *f &= !FLAG_HIDDEN;
+        }
+        for i in v.hidden {
+            if let Some(f) = self.flags.get_mut(i as usize + 1) {
+                *f |= FLAG_HIDDEN;
+            }
+        }
+        self.style.explode = v.explode;
+        self.style.section = v.section;
+        self.style.edges = v.edges;
+        self.ghosts = v.ghosts;
+        self.sync_ghosts();
+        self.ui.explode_mode = ui::ExplodeMode::ALL.get(v.explode_mode as usize).copied().unwrap_or_default();
+        self.update_explode();
+        self.ui.show_tree = v.tree;
+        self.ui.initialized = true;
+        let nodes = self.doc.as_ref().map_or(0, |d| d.scene.nodes.len());
+        self.select(v.selected.filter(|n| (*n as usize) < nodes));
+    }
+
+    fn update_changed(&mut self, event_loop: &ActiveEventLoop) {
+        self.update = update::phase();
+        match &self.update {
+            update::Phase::HandedOver => event_loop.exit(),
+            // Whoever started the update should hear that it failed.
+            update::Phase::Failed(_) => self.ui.update = true,
+            _ => {}
+        }
+        self.window.request_redraw();
+    }
+
+    /// Hand over to the version just installed.
+    fn restart(&mut self, done: update::Installed) {
+        let state = self.snapshot();
+        let file = std::env::temp_dir().join(format!("stepper-resume-{}.json", std::process::id()));
+        if let Err(e) = std::fs::write(&file, state.to_json()) {
+            // Without it the new version would never report back.
+            eprintln!("{}: {e}", file.display());
+            self.error = Some("Stepper was updated. Quit and open it again to use the new version.".into());
+            return;
+        }
+        update::restart(done, file, state.background);
+        self.update = update::phase();
     }
 
     /// Bounds of what is shown: visible instances, at the current explode.
@@ -720,6 +837,53 @@ impl AppState {
         self.window.request_redraw();
     }
 
+    /// Open the section view, with a first cut, or close it. Closed, it keeps
+    /// its planes for the next time.
+    pub fn toggle_section(&mut self) {
+        if self.doc.is_none() || self.plan_view {
+            return;
+        }
+        let s = &mut self.style.section;
+        s.on = !s.on;
+        if s.on && !s.active() {
+            // Across the axis the viewer looks along the most, X or Y first:
+            // most things stand on Z.
+            let f = self.cam.forward();
+            let axis = if f.z.abs() > 0.9 {
+                2
+            } else if f.x.abs() > f.y.abs() + 1e-3 {
+                0
+            } else {
+                1
+            };
+            self.section_axis(axis);
+        }
+        self.window.request_redraw();
+    }
+
+    /// Cut across an axis, through the middle at first, or stop doing so.
+    fn section_axis(&mut self, axis: usize) {
+        let mid = self.visible_bounds().map(|(lo, hi)| (lo + hi) * 0.5);
+        let forward = self.cam.forward();
+        let cut = &mut self.style.section.cuts[axis];
+        if cut.on {
+            cut.on = false;
+        } else if let Some(mid) = mid {
+            cut.at = mid[axis];
+            self.style.section.cut_toward(axis, forward);
+        }
+        self.window.request_redraw();
+    }
+
+    /// Where section planes can usefully go: across the whole model, as far
+    /// as it is exploded.
+    pub fn section_range(&self) -> Option<(Vec3, Vec3)> {
+        let (lo, hi) = self.doc.as_ref()?.scene.bounds?;
+        let (lo, hi) = (Vec3::from_array(lo), Vec3::from_array(hi));
+        let spread = 0.75 * (hi - lo).length() * self.style.explode;
+        Some((lo - spread, hi + spread))
+    }
+
     fn sync_ghosts(&mut self) {
         self.style.ghosts = self.ghosts && !self.plan_view;
     }
@@ -743,6 +907,7 @@ impl AppState {
                     self.window.request_redraw();
                 }
                 "g" | "G" => self.toggle_ghosts(),
+                "s" | "S" if !cmd => self.toggle_section(),
                 "h" | "H" if self.modifiers.shift_key() => self.show_all(),
                 "h" | "H" => {
                     if let Some(n) = self.selected {
@@ -969,6 +1134,12 @@ impl AppState {
         if self.frames_drawn < 2 {
             trace(&format!("frame {} begin", self.frames_drawn));
         }
+        // Not under the user's hands.
+        if let update::Phase::Ready(done) = &self.update
+            && self.drag.is_none()
+        {
+            self.restart(done.clone());
+        }
         if self.step_anim() {
             self.window.request_redraw();
         }
@@ -1018,6 +1189,16 @@ impl AppState {
         }
         if capture.is_some() || bench.is_some() {
             self.capture_frames += 1;
+        }
+        // STEPPER_SECTION=y | x=12.5,-z=3 cuts the model open there.
+        if self.capture_frames == 2
+            && let Ok(v) = std::env::var("STEPPER_SECTION")
+            && let Some((lo, hi)) = self.visible_bounds()
+        {
+            match section::Section::parse(&v, (lo + hi) * 0.5) {
+                Some(s) => self.style.section = s,
+                None => eprintln!("STEPPER_SECTION: cannot read {v:?}"),
+            }
         }
         // STEPPER_CLICK=fx,fy (window fractions) simulates a click before the capture.
         if capture.is_some() && self.capture_frames == 2 {
@@ -1076,7 +1257,10 @@ impl AppState {
                     self.set_hidden(n, true);
                 }
             }
-            // STEPPER_PANEL=mcp opens the "Install MCP" window.
+            // STEPPER_PANEL=mcp or update opens that window.
+            if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "update") {
+                self.ui.update = true;
+            }
             if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "mcp") {
                 self.ui.mcp = Some(ui::McpPanel::new());
             }
@@ -1107,6 +1291,10 @@ impl AppState {
             out.pixels_per_point,
             shoot,
         );
+        if ready && drawn && let Some(f) = self.resume_file.take() {
+            let _ = std::fs::remove_file(f);
+            update::finish();
+        }
         if let Some(n) = bench {
             let k = self.capture_frames;
             if k == 4 {
@@ -1224,9 +1412,27 @@ impl AppState {
             ui::Action::Undo => self.undo_visibility(),
             ui::Action::Redo => self.redo_visibility(),
             ui::Action::ToggleGhosts => self.toggle_ghosts(),
+            ui::Action::ToggleSection => self.toggle_section(),
+            ui::Action::SectionAxis(i) => self.section_axis(i),
             ui::Action::CloseMenu => self.close_menu(),
             ui::Action::OpenMcp => {
                 self.ui.mcp = Some(ui::McpPanel::new());
+                self.window.request_redraw();
+            }
+            ui::Action::OpenUpdate => {
+                self.ui.update = true;
+                if !matches!(self.update, update::Phase::Available(_)) {
+                    update::check();
+                }
+                self.window.request_redraw();
+            }
+            ui::Action::CheckUpdate => update::check(),
+            ui::Action::InstallUpdate => {
+                // The window explains what is in the way.
+                self.ui.update = update::install_target().is_err();
+                if !self.ui.update {
+                    update::install();
+                }
                 self.window.request_redraw();
             }
             ui::Action::InstallMcp(agent) => self.install_mcp(agent),
@@ -1245,7 +1451,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.want_window = true;
     }
 
-    fn user_event(&mut self, _el: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match (event, self.state.as_mut()) {
             (UserEvent::Open(p), Some(s)) => s.open(p),
             (UserEvent::Open(p), None) => {
@@ -1257,8 +1463,12 @@ impl ApplicationHandler<UserEvent> for App {
                 trace("loaded event");
                 s.take_loads();
             }
+            (UserEvent::CapsReady, Some(s)) if s.style.section.active() => s.window.request_redraw(),
+            (UserEvent::CapsReady, _) => {}
             (UserEvent::McpInstalled, Some(s)) => s.mcp_installed(),
             (UserEvent::McpInstalled, None) => {}
+            (UserEvent::Update, Some(s)) => s.update_changed(el),
+            (UserEvent::Update, None) => {}
             (UserEvent::LaunchedEmpty, Some(s)) => {
                 if s.startup_hold.take().is_some() {
                     s.window.request_redraw();
@@ -1279,7 +1489,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.want_window && self.state.is_none() {
             self.want_window = false;
-            let mut s = AppState::new(event_loop);
+            let mut s = AppState::new(event_loop, self.resume.take());
             if self.pending.is_empty() && cfg!(target_os = "macos") && !self.launched_empty {
                 // No document yet: give a late one a moment before the first frame.
                 s.startup_hold = Some(Instant::now() + Duration::from_millis(100));
@@ -1366,9 +1576,15 @@ fn start_load(path: PathBuf) {
                 trace("device acquired");
                 let model = GpuModel::build(&device, &scene);
                 trace("gpu model built");
-                // CPU copies are no longer needed once uploaded.
-                let meshes = std::mem::take(&mut scene.meshes);
-                std::thread::spawn(move || drop(meshes));
+                // The CPU copies are no longer drawn from: get the section
+                // view ready with them, then let them go.
+                let caps = render::Caps::new(&device, &mut scene, &model);
+                std::thread::spawn(move || {
+                    let t = Instant::now();
+                    caps.build();
+                    trace(&format!("cut faces ready ({:.0} ms)", t.elapsed().as_secs_f64() * 1e3));
+                    let _ = PROXY.wait().send_event(UserEvent::CapsReady);
+                });
                 (scene, model)
             });
             LOADS.lock().unwrap().push(LoadOutcome {
@@ -1403,6 +1619,12 @@ fn main() {
     }
     #[cfg(windows)]
     attach_parent_console();
+    // `stepper --resume file`: started by the version this one replaces.
+    let resume = std::env::args_os().nth(1).filter(|a| a == "--resume").and_then(|_| {
+        let file = PathBuf::from(std::env::args_os().nth(2)?);
+        let state = resume::Resume::from_json(&std::fs::read_to_string(&file).ok()?);
+        Some((file, state))
+    });
     // Start reading immediately: parsing overlaps AppKit, window and GPU startup.
     let pending: Vec<PathBuf> = std::env::args_os()
         .skip(1)
@@ -1411,11 +1633,22 @@ fn main() {
         .last()
         .into_iter()
         .collect();
+    let pending = match &resume {
+        Some((_, r)) => r.file.clone().into_iter().collect(),
+        None => pending,
+    };
     for p in &pending {
         start_load(p.clone());
     }
     trace("main");
-    let event_loop = EventLoop::<UserEvent>::with_user_event()
+    #[allow(unused_mut)]
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    if resume.as_ref().is_some_and(|(_, r)| r.background) {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_activate_ignoring_other_apps(false);
+    }
+    let event_loop = builder
         .build()
         .expect("event loop");
     trace("event loop built");
@@ -1431,7 +1664,12 @@ fn main() {
             });
         });
     }
+    let p = proxy.clone();
+    update::start(move || {
+        let _ = p.send_event(UserEvent::Update);
+    });
     let mut app = App {
+        resume,
         state: None,
         pending,
         launched_empty: false,

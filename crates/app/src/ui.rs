@@ -7,6 +7,7 @@ use crate::AppState;
 use crate::{brand, theme};
 use crate::camera::View;
 use crate::icons::{self, Icon};
+use crate::update::Phase;
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Stroke, Vec2, vec2};
 use glam::Vec3;
 use std::collections::HashSet;
@@ -31,10 +32,17 @@ pub enum Action {
     /// Hidden objects as ghosts, or not at all.
     ToggleGhosts,
     ExplodeMode,
+    ToggleSection,
+    /// Cut across this axis, or stop doing so.
+    SectionAxis(usize),
     CloseMenu,
     /// Open the "Install MCP" window.
     OpenMcp,
     InstallMcp(Agent),
+    /// Open the "Software update" window, checking if nothing is known yet.
+    OpenUpdate,
+    CheckUpdate,
+    InstallUpdate,
     #[allow(dead_code)]
     Quit,
     Redraw,
@@ -52,7 +60,7 @@ pub enum ExplodeMode {
 }
 
 impl ExplodeMode {
-    const ALL: [ExplodeMode; 4] = [
+    pub const ALL: [ExplodeMode; 4] = [
         ExplodeMode::Radial,
         ExplodeMode::X,
         ExplodeMode::Y,
@@ -107,7 +115,9 @@ pub struct UiState {
     pub explode_mode: ExplodeMode,
     pub images: brand::Images,
     pub mcp: Option<McpPanel>,
-    initialized: bool,
+    /// The "Software update" window is open.
+    pub update: bool,
+    pub initialized: bool,
 }
 
 /// The "Install MCP" window: the agents found, and how each install went.
@@ -339,6 +349,10 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                         actions.push(Action::OpenMcp);
                         ui.close();
                     }
+                    if ui.button("Check for updates…").clicked() {
+                        actions.push(Action::OpenUpdate);
+                        ui.close();
+                    }
                 });
                 let has = app.doc.is_some();
                 ui.add_enabled_ui(has, |ui| {
@@ -397,6 +411,12 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                             actions.push(Action::ToggleGhosts);
                         }
                     });
+                    ui.add_enabled_ui(!app.plan_view, |ui| {
+                        let tip = "Section view: cut the model open  S";
+                        if icons::button(ui, Icon::Section, app.style.section.on, false, tip).clicked() {
+                            actions.push(Action::ToggleSection);
+                        }
+                    });
                     gap(ui);
                     let (r, _) = ui.allocate_exact_size(vec2(24.0, 28.0), egui::Sense::hover());
                     let ink = if ui.is_enabled() {
@@ -433,6 +453,7 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    update_button(ui, app, actions);
                     if let Some(doc) = &app.doc {
                         let name = doc
                             .path
@@ -447,6 +468,33 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                 });
             });
         });
+}
+
+/// In the toolbar: an update to install, or how installing it is going.
+fn update_button(ui: &mut egui::Ui, app: &AppState, actions: &mut Vec<Action>) {
+    let note = |ui: &mut egui::Ui, text: String| {
+        ui.add_space(6.0);
+        ui.label(RichText::new(text).size(12.5).color(theme::MUTED));
+        ui.add(egui::Spinner::new().size(14.0));
+        ui.add_space(10.0);
+    };
+    match &app.update {
+        Phase::Available(r) => {
+            let text = format!("Update to {}", r.version);
+            let b = theme::primary(&text, 12.5)
+                .corner_radius(CornerRadius::same(13));
+            let tip = "Downloads in the background, then restarts Stepper where you left off";
+            if ui.add(b).on_hover_text(tip).clicked() {
+                actions.push(Action::InstallUpdate);
+            }
+            ui.add_space(10.0);
+        }
+        Phase::Downloading(r, done) => note(ui, format!("Downloading {} · {done}%", r.version)),
+        Phase::Installing(r) => note(ui, format!("Installing {}", r.version)),
+        Phase::Ready(d) => note(ui, format!("Restarting into {}", d.version)),
+        Phase::Restarting(v) => note(ui, format!("Restarting into {v}")),
+        _ => {}
+    }
 }
 
 fn status_bar(ui: &mut egui::Ui, app: &mut AppState) {
@@ -748,6 +796,7 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             triad(&painter, area, &app.cam);
         }
         view_cube(ui, app, actions);
+        section_card(ui, app, actions);
         context_menu(ui, app, actions);
     }
     if app.hover_file {
@@ -765,10 +814,11 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             egui::FontId::proportional(28.0),
             theme::TEXT,
         );
-    } else if app.doc.is_none() && app.loading.is_none() && app.ui.mcp.is_none() {
+    } else if app.doc.is_none() && app.loading.is_none() && app.ui.mcp.is_none() && !app.ui.update {
         welcome(ui, app, actions);
     }
     mcp_window(ui, app, actions);
+    update_window(ui, app, actions);
     if let Some(err) = app.error.clone() {
         egui::Window::new("Could not open file")
             .collapsible(false)
@@ -782,6 +832,66 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                 }
             });
     }
+}
+
+/// The section view's controls, at the bottom of the 3D view: a row for each
+/// axis, with where the plane sits and which side it removes.
+fn section_card(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
+    if !app.style.section.on {
+        return;
+    }
+    let (Some(area), Some((lo, hi))) = (app.ui.central, app.section_range()) else { return };
+    egui::Area::new(egui::Id::unique("section"))
+        .order(egui::Order::Middle)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(area.center_bottom() - vec2(0.0, 12.0))
+        .fade_in(false)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(Color32::WHITE)
+                .corner_radius(CornerRadius::same(18))
+                .shadow(theme::SHADOW)
+                .inner_margin(egui::Margin::symmetric(14, 9))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
+                    ui.spacing_mut().slider_width = 220.0;
+                    for (i, name) in crate::section::AXES.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let on = app.style.section.cuts[i].on;
+                            let tip = format!("Cut across {name}");
+                            let toggle = egui::Button::selectable(on, RichText::new(*name).size(13.0))
+                                .min_size(vec2(30.0, 24.0));
+                            if ui.add(toggle).on_hover_text(tip).clicked() {
+                                actions.push(Action::SectionAxis(i));
+                            }
+                            ui.add_enabled_ui(on, |ui| {
+                                let cut = &mut app.style.section.cuts[i];
+                                let was = *cut;
+                                ui.add(
+                                    egui::Slider::new(&mut cut.at, lo[i]..=hi[i])
+                                        .show_value(false)
+                                        .clamping(egui::SliderClamping::Never),
+                                );
+                                let step = ((hi[i] - lo[i]) / 400.0).max(1e-4) as f64;
+                                ui.add_sized(
+                                    [82.0, 24.0],
+                                    egui::DragValue::new(&mut cut.at)
+                                        .speed(step)
+                                        .max_decimals(2)
+                                        .suffix(" mm"),
+                                )
+                                .on_hover_text("Drag, or click to type");
+                                if icons::button(ui, Icon::Flip, false, false, "Remove the other side").clicked() {
+                                    cut.flip = !cut.flip;
+                                }
+                                if *cut != was {
+                                    actions.push(Action::Redraw);
+                                }
+                            });
+                        });
+                    }
+                });
+        });
 }
 
 /// The empty window: what to do first.
@@ -910,6 +1020,91 @@ fn mcp_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) 
     });
     if resp.inner || resp.should_close() {
         app.ui.mcp = None;
+        actions.push(Action::Redraw);
+    }
+}
+
+/// "Software update": what the last check found, and what became of it.
+fn update_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
+    if !app.ui.update {
+        return;
+    }
+    let id = egui::Id::unique("update-window");
+    let modal = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).fade_in(false))
+        .backdrop_color(theme::TEXT.gamma_multiply(0.28))
+        .frame(egui::Frame::window(ui.style()).inner_margin(26));
+    let resp = modal.show(ui.ctx(), |ui| {
+        ui.set_width(380.0);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.label(theme::heading("Software update", 21.0));
+        let ours = env!("CARGO_PKG_VERSION");
+        let working = |ui: &mut egui::Ui, text: String| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0));
+                ui.label(text);
+            });
+        };
+        // This copy may be unable to replace itself.
+        let stuck = crate::update::install_target().err();
+        match &app.update {
+            Phase::Idle | Phase::Checking => working(ui, "Checking…".into()),
+            Phase::UpToDate => {
+                ui.label(format!("Stepper {ours} is the latest version."));
+            }
+            Phase::Available(r) => {
+                ui.label(format!("Stepper {} is available. You have {ours}.", r.version));
+                match &stuck {
+                    Some(why) => {
+                        ui.label(format!("It cannot be installed from here: {why}."));
+                    }
+                    None => {
+                        ui.label("It downloads in the background. Then Stepper restarts, with your file as you left it.");
+                    }
+                }
+                ui.hyperlink_to("What's new", &r.page);
+            }
+            Phase::Downloading(r, done) => working(ui, format!("Downloading {} · {done}%", r.version)),
+            Phase::Installing(r) => working(ui, format!("Installing {}", r.version)),
+            Phase::Ready(d) => working(ui, format!("Restarting into {}", d.version)),
+            Phase::Restarting(v) => working(ui, format!("Restarting into {v}")),
+            Phase::HandedOver => {}
+            Phase::Failed(e) => {
+                ui.label(RichText::new(e).color(theme::RED));
+                ui.hyperlink_to("Download it from the web", crate::update::PAGE);
+            }
+        }
+        ui.separator();
+        let mut auto = crate::update::automatic();
+        if ui.checkbox(&mut auto, "Check for updates automatically").changed() {
+            crate::update::set_automatic(auto);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let main = |text| theme::primary(text, 13.5);
+            match &app.update {
+                Phase::Available(r) => {
+                    if stuck.is_some() {
+                        if ui.add(main("Download")).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&r.page));
+                        }
+                    } else if ui.add(main("Update and restart")).clicked() {
+                        actions.push(Action::InstallUpdate);
+                    }
+                    ui.button("Later").clicked()
+                }
+                Phase::Failed(_) => {
+                    if ui.add(main("Try again")).clicked() {
+                        actions.push(Action::CheckUpdate);
+                    }
+                    ui.button("Close").clicked()
+                }
+                _ => ui.add(main("Done")).clicked(),
+            }
+        })
+        .inner
+    });
+    if resp.inner || resp.should_close() {
+        app.ui.update = false;
         actions.push(Action::Redraw);
     }
 }

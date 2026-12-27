@@ -7,7 +7,8 @@
 
 use super::json::{J, base64, obj, one_line};
 use crate::camera::{Camera, View};
-use crate::render::{FLAG_HIDDEN, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style, encode_png};
+use crate::section::{AXES, Section};
+use crate::render::{Caps, FLAG_HIDDEN, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style, encode_png};
 use glam::{Vec2, Vec3};
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -60,6 +61,7 @@ const TOOLS: &str = r#"[
 "highlight": {"type": "array", "items": {"type": ["integer", "string"]}, "description": "Tint these in the selection colour."},
 "frame": {"type": "array", "items": {"type": ["integer", "string"]}, "description": "Fit the view to these instead of to everything shown."},
 "explode": {"type": "number", "minimum": 0, "maximum": 1, "description": "Move parts apart, away from the centre: 0 (default) to 1."},
+"section": {"type": "string", "description": "Cut the model open to see inside, with the cut faces filled and hatched. A plane is an axis and a position in mm: \"y=12.5\" removes everything above y = 12.5, \"-y=12.5\" everything below it, and \"y\" cuts through the middle of what is framed. Two or three planes, as in \"x,-y\", remove only the corner they share. A cut shows from the side it removes: with view iso use x, -y or z."},
 "ghosts": {"type": "boolean", "description": "Draw hidden parts as see-through ghosts (default true). False leaves them out."},
 "edges": {"type": "boolean", "description": "Draw edges and outlines (default true)."},
 "axes": {"type": "boolean", "description": "Draw the X/Y/Z triad (default true)."},
@@ -126,6 +128,8 @@ struct Model {
     node_bounds: Vec<Option<Bounds>>,
     /// Built on the first render (the scene's meshes are then dropped).
     gpu: Option<GpuModel>,
+    /// Preparing the model's cut faces, until a section needs them.
+    caps: Option<std::thread::JoinHandle<()>>,
     /// The images of the last render call, for pick.
     shots: Vec<Shot>,
     used: u64,
@@ -241,6 +245,7 @@ impl Tools {
             node_count,
             node_bounds,
             gpu: None,
+            caps: None,
             shots: Vec::new(),
             used: self.tick,
         });
@@ -307,7 +312,7 @@ impl Tools {
         };
         let explode = a.num("explode")?.unwrap_or(0.0).clamp(0.0, 1.0) as f32;
         let ghosts = a.bool("ghosts")?.unwrap_or(true);
-        let style = Style {
+        let mut style = Style {
             edges: a.bool("edges")?.unwrap_or(true),
             ghosts: ghosts && !plan,
             background_top: if plan { crate::brand::PAPER_TOP } else { crate::brand::BG_TOP },
@@ -317,6 +322,7 @@ impl Tools {
                 crate::brand::BG_BOTTOM
             },
             explode,
+            section: Section::default(),
         };
         let axes = a.bool("axes")?.unwrap_or(true);
 
@@ -351,6 +357,13 @@ impl Tools {
         let Some((lo, hi)) = fit else {
             return Err(format!("{} has nothing to draw", m.name));
         };
+        if let Some(text) = a.str("section")? {
+            if plan {
+                return Err("section needs a 3D model; this is a flat drawing".into());
+            }
+            style.section = Section::parse(&text, (lo + hi) * 0.5)
+                .ok_or_else(|| format!("section must be planes such as \"y\", \"-x=12.5\" or \"x,-y\", not {text:?}"))?;
+        }
         // Near and far planes must hold everything, framed or not.
         let full = m
             .scene
@@ -368,8 +381,16 @@ impl Tools {
         let (gpu, renderer) = self.gpu.as_mut().unwrap();
         let m = &mut self.models[i];
         if m.gpu.is_none() {
-            m.gpu = Some(GpuModel::build(&gpu.device, &m.scene));
-            m.scene.meshes = Vec::new();
+            let model = GpuModel::build(&gpu.device, &m.scene);
+            let caps = Caps::new(&gpu.device, &mut m.scene, &model);
+            m.gpu = Some(model);
+            m.caps = Some(std::thread::spawn(move || caps.build()));
+        }
+        // Cut faces are filled from what that thread works out.
+        if style.section.active()
+            && let Some(caps) = m.caps.take()
+        {
+            let _ = caps.join();
         }
         gpu.resize(width, height);
         renderer.model = m.gpu.take();
@@ -474,6 +495,16 @@ impl Tools {
                 axis_name(s.cam.forward())
             );
         }
+        if style.section.active() {
+            let planes: Vec<String> = (0..3)
+                .filter(|&i| style.section.cuts[i].on)
+                .map(|i| {
+                    let c = style.section.cuts[i];
+                    format!("{} {} {} mm", AXES[i], if c.flip { "<" } else { ">" }, num(c.at))
+                })
+                .collect();
+            let _ = writeln!(text, "Cut away: {}.", planes.join(" and "));
+        }
         vis.describe(m, &mut text);
         if vis.frame.is_some() {
             let _ = writeln!(text, "Framed on: {}.", vis.names(m, vis.frame.as_deref().unwrap()));
@@ -572,7 +603,7 @@ fn known_args(tool: &str) -> Option<&'static [&'static str]> {
         "inspect" => &["file", "filter", "node", "depth", "limit"],
         "render" => &[
             "file", "view", "views", "projection", "width", "height", "show_only", "show", "hide",
-            "highlight", "frame", "explode", "ghosts", "edges", "axes", "save_to",
+            "highlight", "frame", "explode", "section", "ghosts", "edges", "axes", "save_to",
         ],
         "pick" => &["file", "points", "image"],
         _ => return None,

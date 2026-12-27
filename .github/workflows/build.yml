@@ -68,6 +68,9 @@ jobs:
           test -s windows-stl.png
           scripts/mcp-smoke.sh "timeout 300 target/release/stepper.exe" windows-mcp
 
+      - name: Update itself from a local release
+        run: python scripts/update-smoke.py target/release/stepper.exe
+
       - name: Upload the screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -171,6 +174,10 @@ jobs:
           STEPPER_CAPTURE=macos-stl.png perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper testdata/solids-binary.stl
           test -s macos-stl.png
           scripts/mcp-smoke.sh "perl -e 'alarm shift; exec @ARGV' 300 dist/Stepper.app/Contents/MacOS/stepper" macos-mcp
+
+      - name: Update itself from a local release
+        continue-on-error: true
+        run: python3 scripts/update-smoke.py dist/Stepper.app/Contents/MacOS/stepper
 
       - name: Upload the screenshots
         if: always()
