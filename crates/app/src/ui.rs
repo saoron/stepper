@@ -42,6 +42,8 @@ pub enum Action {
     /// Open the "Software update" window, checking if nothing is known yet.
     OpenUpdate,
     CheckUpdate,
+    /// Open Windows Settings to make Stepper the default app.
+    ChooseDefault,
     InstallUpdate,
     #[allow(dead_code)]
     Quit,
@@ -117,6 +119,8 @@ pub struct UiState {
     pub mcp: Option<McpPanel>,
     /// The "Software update" window is open.
     pub update: bool,
+    /// The offer to become the default app is showing (Windows, once).
+    pub default_app: bool,
     pub initialized: bool,
 }
 
@@ -349,11 +353,10 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                         actions.push(Action::OpenMcp);
                         ui.close();
                     }
-                    if ui.button("Check for updates…").clicked() {
-                        actions.push(Action::OpenUpdate);
-                        ui.close();
-                    }
                 });
+                if icons::button(ui, Icon::Update, false, false, "Check for updates").clicked() {
+                    actions.push(Action::OpenUpdate);
+                }
                 let has = app.doc.is_some();
                 ui.add_enabled_ui(has, |ui| {
                     gap(ui);
@@ -814,13 +817,14 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
             egui::FontId::proportional(28.0),
             theme::TEXT,
         );
-    } else if app.doc.is_none() && app.loading.is_none() && app.ui.mcp.is_none() && !app.ui.update {
+    } else if app.doc.is_none() && app.loading.is_none() && app.ui.mcp.is_none() && !app.ui.update && !app.ui.default_app {
         welcome(ui, app, actions);
     }
     mcp_window(ui, app, actions);
     update_window(ui, app, actions);
+    default_app_window(ui, app, actions);
     if let Some(err) = app.error.clone() {
-        egui::Window::new("Could not open file")
+        egui::Window::new("That did not work")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
@@ -1105,6 +1109,39 @@ fn update_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action
     });
     if resp.inner || resp.should_close() {
         app.ui.update = false;
+        actions.push(Action::Redraw);
+    }
+}
+
+/// Windows, once: open CAD files with Stepper from now on?
+fn default_app_window(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
+    // One window at a time.
+    if !app.ui.default_app || app.ui.update || app.ui.mcp.is_some() {
+        return;
+    }
+    let id = egui::Id::unique("default-app-window");
+    let modal = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).fade_in(false))
+        .backdrop_color(theme::TEXT.gamma_multiply(0.28))
+        .frame(egui::Frame::window(ui.style()).inner_margin(26));
+    let resp = modal.show(ui.ctx(), |ui| {
+        ui.set_width(380.0);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.label(theme::heading("Open CAD files with Stepper?", 21.0));
+        ui.label("Make Stepper the default, and a double-click on a STEP, Parasolid, DXF, GLB or STL file opens it here.");
+        ui.label("Windows Settings opens next. Pick Stepper there for the file types you want.");
+        ui.add_space(6.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let yes = ui.add(theme::primary("Open Settings", 13.5)).clicked();
+            if yes {
+                actions.push(Action::ChooseDefault);
+            }
+            ui.button("Not now").clicked() || yes
+        })
+        .inner
+    });
+    if resp.inner || resp.should_close() {
+        app.ui.default_app = false;
         actions.push(Action::Redraw);
     }
 }

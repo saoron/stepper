@@ -13,6 +13,8 @@ pub enum MacEvent {
     Open(PathBuf),
     /// Launched without documents (kAEOpenApplication).
     LaunchedEmpty,
+    /// "Check for Updates…" in the app's menu.
+    CheckForUpdates,
 }
 
 type Sink = Box<dyn Fn(MacEvent) + Send + 'static>;
@@ -55,6 +57,11 @@ define_class!(
         #[unsafe(method(handleOpenApplication:withReplyEvent:))]
         fn handle_open_application(&self, _event: &AnyObject, _reply: &AnyObject) {
             emit(MacEvent::LaunchedEmpty);
+        }
+
+        #[unsafe(method(checkForUpdates:))]
+        fn check_for_updates(&self, _sender: Option<&AnyObject>) {
+            emit(MacEvent::CheckForUpdates);
         }
 
         #[unsafe(method(handleOpenDocuments:withReplyEvent:))]
@@ -117,6 +124,40 @@ pub fn install_open_handler(sink: impl Fn(MacEvent) + Send + 'static) {
             None,
         );
         // Lives for the whole process.
+        std::mem::forget(handler);
+    }
+}
+
+/// Add "Check for Updates…" below "About" in the app's menu, which winit
+/// makes at launch. On the main thread, after `install_open_handler`.
+pub fn add_update_item() {
+    unsafe {
+        let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let bar: *mut AnyObject = msg_send![app, mainMenu];
+        if bar.is_null() {
+            return;
+        }
+        let count: NSInteger = msg_send![bar, numberOfItems];
+        if count < 1 {
+            return;
+        }
+        let first: *mut AnyObject = msg_send![bar, itemAtIndex: 0 as NSInteger];
+        let menu: *mut AnyObject = msg_send![first, submenu];
+        if menu.is_null() {
+            return;
+        }
+        let title = NSString::from_str("Check for Updates…");
+        let none = NSString::from_str("");
+        let item: *mut AnyObject = msg_send![
+            menu,
+            insertItemWithTitle: &*title,
+            action: Some(sel!(checkForUpdates:)),
+            keyEquivalent: &*none,
+            atIndex: 1 as NSInteger
+        ];
+        let handler: Retained<Handler> = msg_send![Handler::class(), new];
+        let _: () = msg_send![item, setTarget: &*handler];
+        // Menu items do not keep their target alive.
         std::mem::forget(handler);
     }
 }

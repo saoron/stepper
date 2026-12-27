@@ -14,6 +14,7 @@ pub struct Resume {
     /// Outer position and inner size, in pixels.
     pub window: Option<([i32; 2], [u32; 2])>,
     pub maximized: bool,
+    pub fullscreen: bool,
     /// The app was not in front, so do not come to the front.
     pub background: bool,
     pub view: Option<View>,
@@ -43,6 +44,7 @@ impl Resume {
     pub fn to_json(&self) -> String {
         let mut j = obj([
             ("maximized", self.maximized.into()),
+            ("fullscreen", self.fullscreen.into()),
             ("background", self.background.into()),
         ]);
         if let Some(f) = self.file.as_ref().and_then(|f| f.to_str()) {
@@ -88,6 +90,7 @@ impl Resume {
                 .as_f64s::<4>()
                 .map(|[x, y, w, h]| ([x as i32, y as i32], [w as u32, h as u32])),
             maximized: flag(v.get("maximized")),
+            fullscreen: flag(v.get("fullscreen")),
             background: flag(v.get("background")),
             view: View::read(v.get("view")),
         }
@@ -144,6 +147,7 @@ mod tests {
             file: Some("/tmp/a \"b\" ü.step".into()),
             window: Some(([-1200, 40], [2800, 1800])),
             maximized: false,
+            fullscreen: true,
             background: true,
             view: Some(View {
                 cam,

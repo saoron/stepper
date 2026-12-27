@@ -23,6 +23,7 @@ pub enum Icon {
     Settings,
     Search,
     Flip,
+    Update,
 }
 
 /// Icon color when idle.
@@ -174,6 +175,12 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             line(&[(1.75, 11.0), (11.0, 1.75)]);
             line(&[(3.25, 14.25), (8.0, 9.5)]);
             line(&[(9.5, 8.0), (14.25, 3.25)]);
+        }
+        Icon::Update => {
+            // An arrow down into a tray.
+            line(&[(8.0, 1.75), (8.0, 10.25)]);
+            line(&[(4.5, 6.75), (8.0, 10.25), (11.5, 6.75)]);
+            line(&[(1.75, 10.75), (1.75, 14.25), (14.25, 14.25), (14.25, 10.75)]);
         }
         Icon::Flip => {
             line(&[(8.0, 1.75), (8.0, 14.25)]);

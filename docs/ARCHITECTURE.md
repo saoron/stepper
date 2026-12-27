@@ -165,6 +165,7 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
   - "Install MCP" in the settings menu (`mcp/install.rs`) registers the running executable with the agents it finds. Claude Code and Codex are set up through their own CLIs, looked up in the usual install folders because an app opened from the Finder gets a bare PATH. Claude Desktop and Cursor have their JSON settings edited: other members keep their exact text, a backup is left beside the file, the new file is swapped in whole, and invalid JSON is refused. A copy running from the disk image or a translocated download is refused, since its path will not last.
   - A 104 MB STEP assembly (3,215 instances, 1.5M triangles) loads in about 200 ms; two 1024×768 views of it then render in about 50 ms. A small file's inspect takes 2 ms.
 
+- **Default app on Windows** (`crates/app/src/default_app.rs`). Windows lets only the user choose defaults. On the first run Stepper asks; if the answer is yes it registers its file types under `HKEY_CURRENT_USER` (a ProgID, `Capabilities` and `RegisteredApplications`) and opens its page in Settings. A file in Stepper's settings folder records that it asked. Copies in the temporary folder, as when run from inside the zip, do not ask. If the registered .exe is gone at launch, the running one takes its place.
 - **Updates** (`crates/app/src/update.rs`, `resume.rs`).
   - `releases/latest` of the GitHub API names the version, the zip for this system and its SHA-256. The answer is kept for six hours in Stepper's settings folder. Releases must keep the asset names `…-macOS.zip` and `…-Windows-x64.zip`, with `Stepper.app` or `Stepper.exe` at the top.
   - Downloads use the system's `curl`, and archives `ditto` or `tar`, so there is no HTTP or TLS code in the app.
@@ -221,7 +222,7 @@ The same code builds for Windows; only the platform shell differs.
 | `STEPPER_RCLICK=fx,fy` | With capture: open the right-click menu there. |
 | `STEPPER_VIEW=x,y,z` | With capture: look from that direction, as a view cube click does. |
 | `STEPPER_HIDE=name[,name…]` | With capture: hide the tree nodes with those names first (shows the ghosts). |
-| `STEPPER_PANEL=mcp\|update` | With capture: open the "Install MCP" or "Software update" window. |
+| `STEPPER_PANEL=mcp\|update\|default` | With capture: open the "Install MCP" or "Software update" window, or the offer to be the default app. |
 | `STEPPER_SECTION=y,-x=12.5` | With capture or bench: section view with these planes (`-` removes the low side; without a position, through the middle). |
 | `STEPPER_UPDATE_FEED=url` | Look for updates there (JSON like GitHub's `releases/latest`), at once and without the cache. |
 | `STEPPER_UPDATE_NOW=1` | Install an update as soon as it is found, without a click. |

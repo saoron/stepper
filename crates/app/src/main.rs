@@ -11,6 +11,7 @@
 
 mod brand;
 mod camera;
+mod default_app;
 mod history;
 mod icons;
 #[cfg(target_os = "macos")]
@@ -48,6 +49,8 @@ pub enum UserEvent {
     McpInstalled,
     /// `update::phase` changed.
     Update,
+    #[cfg(target_os = "macos")]
+    CheckForUpdates,
 }
 
 pub struct LoadOutcome {
@@ -173,6 +176,8 @@ pub struct AppState {
     resume: Option<resume::View>,
     /// To delete once that shows: the old version waits for it.
     resume_file: Option<PathBuf>,
+    /// Go full screen once in front; earlier would bring the app there.
+    fullscreen_later: bool,
 }
 
 struct App {
@@ -190,19 +195,28 @@ impl AppState {
             .with_theme(Some(winit::window::Theme::Light))
             .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(480.0, 320.0));
+        // Debug captures and benchmarks keep their size.
+        let testing = ["STEPPER_CAPTURE", "STEPPER_BENCH"].iter().any(|v| std::env::var_os(v).is_some());
+        let full = || Some(winit::window::Fullscreen::Borderless(None));
+        let mut fullscreen_later = false;
         // After an update, where the old version's window is.
         let (resume_file, resume) = resume.unzip();
         let attrs = match &resume {
             Some(r) => {
-                let attrs = attrs.with_active(!r.background).with_maximized(r.maximized);
-                match r.window {
-                    Some((p, s)) => attrs
-                        .with_position(winit::dpi::PhysicalPosition::new(p[0], p[1]))
-                        .with_inner_size(winit::dpi::PhysicalSize::new(s[0], s[1])),
-                    None => attrs,
+                let mut attrs = attrs.with_active(!r.background).with_maximized(r.maximized);
+                if let Some((p, s)) = r.window {
+                    attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(p[0], p[1]));
+                    // Else this is the screen's size, no use once it is left.
+                    if !r.maximized && !r.fullscreen {
+                        attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(s[0], s[1]));
+                    }
                 }
+                fullscreen_later = r.fullscreen && r.background;
+                if r.fullscreen && !r.background { attrs.with_fullscreen(full()) } else { attrs }
             }
-            None => attrs,
+            None if testing => attrs,
+            // Fill the screen, as an ordinary window.
+            None => attrs.with_maximized(true),
         };
         // Title bar and taskbar icons from the .exe's icon resource.
         #[cfg(windows)]
@@ -225,6 +239,12 @@ impl AppState {
         };
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
         t("window created");
+        #[cfg(target_os = "macos")]
+        macos::add_update_item();
+        let ui = ui::UiState { default_app: default_app::due(), ..Default::default() };
+        if ui.default_app {
+            default_app::asked();
+        }
         let gpu = Gpu::new(window.clone());
         DEVICE.publish(gpu.device.clone());
         t("gpu device ready");
@@ -260,7 +280,7 @@ impl AppState {
             loading: None,
             error: None,
             hover_file: false,
-            ui: ui::UiState::default(),
+            ui,
             drag: None,
             mouse: Vec2::ZERO,
             modifiers: Default::default(),
@@ -285,7 +305,16 @@ impl AppState {
             update: update::phase(),
             resume: resume.and_then(|r| r.view),
             resume_file,
+            fullscreen_later,
         }
+    }
+
+    fn open_update(&mut self) {
+        self.ui.update = true;
+        if !matches!(self.update, update::Phase::Available(_)) {
+            update::check();
+        }
+        self.window.request_redraw();
     }
 
     pub fn open(&mut self, path: PathBuf) {
@@ -435,7 +464,8 @@ impl AppState {
                 .outer_position()
                 .ok()
                 .map(|p| ([p.x, p.y], [size.width, size.height])),
-            maximized: self.window.is_maximized(),
+            maximized: self.window.is_maximized() && self.window.fullscreen().is_none(),
+            fullscreen: self.window.fullscreen().is_some() || self.fullscreen_later,
             background: !self.window.has_focus(),
             view,
         }
@@ -938,6 +968,10 @@ impl AppState {
         let ui_wants_keys = self.egui_ctx.egui_wants_keyboard_input();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(true) if self.fullscreen_later => {
+                self.fullscreen_later = false;
+                self.window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            }
             WindowEvent::Resized(s) => {
                 self.gpu.resize(s.width, s.height);
                 // Untouched since the fit on load: keep the model framed.
@@ -1257,9 +1291,12 @@ impl AppState {
                     self.set_hidden(n, true);
                 }
             }
-            // STEPPER_PANEL=mcp or update opens that window.
+            // STEPPER_PANEL=mcp, update or default opens that window.
             if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "update") {
                 self.ui.update = true;
+            }
+            if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "default") {
+                self.ui.default_app = true;
             }
             if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "mcp") {
                 self.ui.mcp = Some(ui::McpPanel::new());
@@ -1420,9 +1457,11 @@ impl AppState {
                 self.window.request_redraw();
             }
             ui::Action::OpenUpdate => {
-                self.ui.update = true;
-                if !matches!(self.update, update::Phase::Available(_)) {
-                    update::check();
+                self.open_update();
+            }
+            ui::Action::ChooseDefault => {
+                if let Err(e) = default_app::choose() {
+                    self.error = Some(format!("Stepper was not made the default: {e}."));
                 }
                 self.window.request_redraw();
             }
@@ -1469,6 +1508,10 @@ impl ApplicationHandler<UserEvent> for App {
             (UserEvent::McpInstalled, None) => {}
             (UserEvent::Update, Some(s)) => s.update_changed(el),
             (UserEvent::Update, None) => {}
+            #[cfg(target_os = "macos")]
+            (UserEvent::CheckForUpdates, Some(s)) => s.open_update(),
+            #[cfg(target_os = "macos")]
+            (UserEvent::CheckForUpdates, None) => {}
             (UserEvent::LaunchedEmpty, Some(s)) => {
                 if s.startup_hold.take().is_some() {
                     s.window.request_redraw();
@@ -1661,8 +1704,12 @@ fn main() {
             let _ = p.send_event(match e {
                 macos::MacEvent::Open(path) => UserEvent::Open(path),
                 macos::MacEvent::LaunchedEmpty => UserEvent::LaunchedEmpty,
+                macos::MacEvent::CheckForUpdates => UserEvent::CheckForUpdates,
             });
         });
+    }
+    if cfg!(windows) {
+        std::thread::spawn(default_app::repair);
     }
     let p = proxy.clone();
     update::start(move || {

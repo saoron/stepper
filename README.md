@@ -12,7 +12,9 @@ Downloads are on the [Releases](https://github.com/saoron/stepper/releases) page
 
 **macOS** (12 or later, Apple silicon or Intel): open `Stepper-<version>-macOS.dmg` and drag Stepper to Applications. From 0.2.0 the app is signed with a Developer ID and notarized by Apple, so it opens without warnings.
 
-**Windows** (10 or 11, 64-bit): unzip `Stepper-<version>-Windows-x64.zip` and run `Stepper.exe`. It is a single file with nothing to install. The exe is not code-signed yet, so SmartScreen may warn the first time: click **More info › Run anyway**. To open files by double-clicking them, right-click a `.step` (or `.dxf`, `.glb`) file, choose **Open with › Choose another app**, browse to `Stepper.exe` and tick **Always**.
+**Windows** (10 or 11, 64-bit): unzip `Stepper-<version>-Windows-x64.zip` and run `Stepper.exe`. It is a single file with nothing to install. The exe is not code-signed yet, so SmartScreen may warn the first time: click **More info › Run anyway**. The first time it runs from a folder of its own, Stepper offers to become the default app for its file types: it opens Windows Settings, where you pick it. It asks only once; later, right-click a file and choose **Open with › Choose another app**.
+
+Stepper opens in a window that fills the screen.
 
 ## Build and run
 
@@ -85,7 +87,7 @@ Cut parts are filled in their own colour, hatched and outlined, and can be click
 
 Stepper asks GitHub for its latest release when it is opened, at most every six hours. When there is a newer one, **Update** appears in the toolbar. One click downloads and installs it in the background, then restarts Stepper with the same file and view. If the new version does not start, the old one is put back.
 
-The download must match the checksum GitHub lists and, on macOS, be signed by the same developer. **Check for updates…** in the settings menu checks at once, and has a switch to turn automatic checks off. Versions up to 0.7.0 cannot update themselves: download the next one by hand.
+The download must match the checksum GitHub lists and, on macOS, be signed by the same developer. The **Check for updates** button in the toolbar (on macOS also in the Stepper menu) checks at once, and its window has a switch to turn automatic checks off. Versions up to 0.7.0 cannot update themselves: download the next one by hand.
 
 ### DXF drawings
 
