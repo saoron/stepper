@@ -323,6 +323,7 @@ impl Tools {
             },
             explode,
             section: Section::default(),
+            planes: [None; 3],
         };
         let axes = a.bool("axes")?.unwrap_or(true);
 

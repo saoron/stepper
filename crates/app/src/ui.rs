@@ -35,6 +35,12 @@ pub enum Action {
     ToggleSection,
     /// Cut across this axis, or stop doing so.
     SectionAxis(usize),
+    /// Section `.0` goes across axis `.1` instead.
+    SectionPlane(usize, usize),
+    /// Set the section view up again.
+    EditSection,
+    /// Done with the section view's settings: keep them, or go back.
+    CloseSection(bool),
     CloseMenu,
     /// Open the "Install MCP" window.
     OpenMcp,
@@ -121,6 +127,10 @@ pub struct UiState {
     pub update: bool,
     /// The offer to become the default app is showing (Windows, once).
     pub default_app: bool,
+    /// The section view's settings are open, in the tree's place.
+    pub section_panel: bool,
+    /// The axis each of Section 1, 2 and 3 cuts across.
+    pub section_order: [usize; 3],
     pub initialized: bool,
 }
 
@@ -317,7 +327,9 @@ pub fn draw(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
     if app.doc.is_some() || app.loading.is_some() {
         status_bar(ui, app);
     }
-    if app.ui.show_tree && app.doc.is_some() {
+    if app.ui.section_panel && app.style.section.on && app.doc.is_some() {
+        section_panel(ui, app, actions);
+    } else if app.ui.show_tree && app.doc.is_some() {
         tree_panel(ui, app, actions);
     }
     app.ui.central = Some(ui.available_rect_before_wrap());
@@ -360,10 +372,16 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                 let has = app.doc.is_some();
                 ui.add_enabled_ui(has, |ui| {
                     gap(ui);
-                    if icons::button(ui, Icon::Fit, false, false, "Fit all  F").clicked() {
+                    if icons::button(ui, Icon::Fit, false, false, "Zoom to Fit  F").clicked() {
                         actions.push(Action::Fit);
                     }
-                    let views = icons::button(ui, Icon::Views, false, true, "Standard views");
+                    ui.add_enabled_ui(!app.plan_view, |ui| {
+                        let tip = "Section View  S";
+                        if icons::button(ui, Icon::Section, app.style.section.on, false, tip).clicked() {
+                            actions.push(Action::ToggleSection);
+                        }
+                    });
+                    let views = icons::button(ui, Icon::Views, false, true, "View Orientation");
                     egui::Popup::menu(&views).show(|ui| {
                         for (v, name, key) in View::ALL {
                             if ui.add(egui::Button::new(name).shortcut_text(key)).clicked() {
@@ -373,7 +391,7 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                         }
                     });
                     gap(ui);
-                    if icons::button(ui, Icon::Edges, app.style.edges, false, "Edges  E").clicked() {
+                    if icons::button(ui, Icon::Edges, app.style.edges, false, "Shaded With Edges  E").clicked() {
                         app.style.edges = !app.style.edges;
                         actions.push(Action::Redraw);
                     }
@@ -386,7 +404,7 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                         app.cam.ortho = !app.cam.ortho;
                         actions.push(Action::Redraw);
                     }
-                    if icons::button(ui, Icon::Tree, app.ui.show_tree, false, "Assembly tree")
+                    if icons::button(ui, Icon::Tree, app.ui.show_tree, false, "Assembly tree (FeatureManager)")
                         .clicked()
                     {
                         app.ui.show_tree = !app.ui.show_tree;
@@ -412,12 +430,6 @@ fn toolbar(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
                         let tip = "Hidden parts as see-through outlines  G";
                         if icons::button(ui, Icon::Ghost, app.ghosts, false, tip).clicked() {
                             actions.push(Action::ToggleGhosts);
-                        }
-                    });
-                    ui.add_enabled_ui(!app.plan_view, |ui| {
-                        let tip = "Section view: cut the model open  S";
-                        if icons::button(ui, Icon::Section, app.style.section.on, false, tip).clicked() {
-                            actions.push(Action::ToggleSection);
                         }
                     });
                     gap(ui);
@@ -798,8 +810,8 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
         if let Some(area) = app.ui.central {
             triad(&painter, area, &app.cam);
         }
+        planes(ui, app);
         view_cube(ui, app, actions);
-        section_card(ui, app, actions);
         context_menu(ui, app, actions);
     }
     if app.hover_file {
@@ -838,64 +850,161 @@ fn overlay(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
     }
 }
 
-/// The section view's controls, at the bottom of the 3D view: a row for each
-/// axis, with where the plane sits and which side it removes.
-fn section_card(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
-    if !app.style.section.on {
-        return;
+/// Over the 3D view: the names of the planes shown, and the arrows that move
+/// the section planes.
+fn planes(ui: &mut egui::Ui, app: &AppState) {
+    let Some(area) = app.ui.central else { return };
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("planes")))
+        .with_clip_rect(area);
+    let ppp = ui.ctx().pixels_per_point();
+    let blue = Color32::from_rgb(0x1f, 0x4f, 0xb8);
+    for p in app.style.planes.iter().flatten() {
+        // At the corner highest on the screen.
+        let corner = p
+            .corners(0.0)
+            .iter()
+            .filter_map(|c| app.project(*c))
+            .min_by(|a, b| a.y.total_cmp(&b.y));
+        if let Some(c) = corner {
+            painter.text(
+                egui::pos2(c.x / ppp, c.y / ppp) + vec2(0.0, -4.0),
+                egui::Align2::CENTER_BOTTOM,
+                crate::planes::NAMES[p.axis],
+                egui::FontId::proportional(11.5),
+                blue,
+            );
+        }
     }
-    let (Some(area), Some((lo, hi))) = (app.ui.central, app.section_range()) else { return };
-    egui::Area::new(egui::Id::unique("section"))
-        .order(egui::Order::Middle)
-        .pivot(egui::Align2::CENTER_BOTTOM)
-        .fixed_pos(area.center_bottom() - vec2(0.0, 12.0))
-        .fade_in(false)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::NONE
-                .fill(Color32::WHITE)
-                .corner_radius(CornerRadius::same(18))
-                .shadow(theme::SHADOW)
-                .inner_margin(egui::Margin::symmetric(14, 9))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
-                    ui.spacing_mut().slider_width = 220.0;
-                    for (i, name) in crate::section::AXES.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let on = app.style.section.cuts[i].on;
-                            let tip = format!("Cut across {name}");
-                            let toggle = egui::Button::selectable(on, RichText::new(*name).size(13.0))
-                                .min_size(vec2(30.0, 24.0));
-                            if ui.add(toggle).on_hover_text(tip).clicked() {
-                                actions.push(Action::SectionAxis(i));
+    let over = app.dragged_plane().or_else(|| {
+        let p = ui.ctx().pointer_latest_pos()?;
+        (!ui.ctx().is_pointer_over_egui()).then(|| app.handle_at(glam::Vec2::new(p.x, p.y) * ppp)).flatten()
+    });
+    for axis in 0..3 {
+        let Some((a, b)) = app.plane_handle(axis) else { continue };
+        let (a, b) = (egui::pos2(a.x / ppp, a.y / ppp), egui::pos2(b.x / ppp, b.y / ppp));
+        let hot = over == Some(axis);
+        let color = if hot { Color32::from_rgb(0xff, 0x9a, 0x1f) } else { theme::BLUE };
+        let d = b - a;
+        painter.circle(a, 5.5, color, Stroke::new(1.5, Color32::WHITE));
+        if d.length() > 10.0 {
+            let n = d.normalized();
+            let side = vec2(-n.y, n.x) * 6.5;
+            painter.line_segment([a + n * 6.0, b - n * 14.0], Stroke::new(if hot { 4.5 } else { 3.5 }, color));
+            let head = vec![b, b - n * 17.0 + side, b - n * 17.0 - side];
+            painter.add(egui::Shape::convex_polygon(head, color, Stroke::new(1.0, Color32::WHITE)));
+        }
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            painter.text(
+                b + vec2(12.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{:.2} mm", app.style.section.cuts[axis].at),
+                egui::FontId::proportional(12.5),
+                theme::TEXT,
+            );
+        }
+    }
+}
+
+/// The section view's settings, where the tree was: as SolidWorks has them,
+/// with a check mark to accept, a cross to cancel, and up to three sections.
+fn section_panel(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>) {
+    let Some((lo, hi)) = app.section_range() else { return };
+    app.ui.section_order = crate::section::order(app.ui.section_order, &app.style.section);
+    let order = app.ui.section_order;
+    let used = app.style.section.cuts.iter().filter(|c| c.on).count();
+    let g = theme::GAP;
+    let outer = egui::Margin { left: g, right: 0, top: g, bottom: g };
+    let panel = egui::Panel::left("tree").resizable(true).default_size(270.0).min_size(170.0);
+    theme::card(ui, panel, outer, egui::Margin::same(16), |ui| {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+            icons::paint(ui.painter(), Icon::Section, r.shrink(3.0), icons::INK);
+            ui.label(theme::heading("Section View", 17.0));
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (icon, color, keep, tip) in [
+                (Icon::Check, theme::GREEN, true, "OK: keep this view  Enter"),
+                (Icon::Cross, theme::RED, false, "Cancel  Esc"),
+            ] {
+                let (r, resp) = ui.allocate_exact_size(vec2(38.0, 30.0), egui::Sense::click());
+                let fill = if resp.hovered() { theme::TINT_HOVER } else { theme::TINT };
+                ui.painter().rect_filled(r, 10.0, fill);
+                icons::paint(ui.painter(), icon, egui::Rect::from_center_size(r.center(), Vec2::splat(15.0)), color);
+                if resp.on_hover_text(tip).clicked() {
+                    actions.push(Action::CloseSection(keep));
+                }
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for k in 0..3 {
+                let axis = order[k];
+                let mut on = k < used.max(1);
+                let title = theme::heading(format!("Section {}", k + 1), 13.5);
+                if k == 0 {
+                    ui.label(title);
+                } else {
+                    // In turn: Section 3 needs Section 2.
+                    ui.add_enabled_ui(k <= used, |ui| {
+                        if ui.checkbox(&mut on, title).changed() {
+                            actions.push(Action::SectionAxis(axis));
+                        }
+                    });
+                }
+                if k >= used {
+                    ui.add_space(4.0);
+                    continue;
+                }
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (a, name) in crate::planes::ORDER.into_iter().zip(["Front", "Top", "Right"]) {
+                        let taken = a != axis && app.style.section.cuts[a].on;
+                        ui.add_enabled_ui(!taken, |ui| {
+                            let b = egui::Button::selectable(a == axis, RichText::new(name).size(12.5))
+                                .min_size(vec2(54.0, 26.0));
+                            if ui.add(b).on_hover_text(crate::planes::NAMES[a]).clicked() && a != axis {
+                                actions.push(Action::SectionPlane(k, a));
                             }
-                            ui.add_enabled_ui(on, |ui| {
-                                let cut = &mut app.style.section.cuts[i];
-                                let was = *cut;
-                                ui.add(
-                                    egui::Slider::new(&mut cut.at, lo[i]..=hi[i])
-                                        .show_value(false)
-                                        .clamping(egui::SliderClamping::Never),
-                                );
-                                let step = ((hi[i] - lo[i]) / 400.0).max(1e-4) as f64;
-                                ui.add_sized(
-                                    [82.0, 24.0],
-                                    egui::DragValue::new(&mut cut.at)
-                                        .speed(step)
-                                        .max_decimals(2)
-                                        .suffix(" mm"),
-                                )
-                                .on_hover_text("Drag, or click to type");
-                                if icons::button(ui, Icon::Flip, false, false, "Remove the other side").clicked() {
-                                    cut.flip = !cut.flip;
-                                }
-                                if *cut != was {
-                                    actions.push(Action::Redraw);
-                                }
-                            });
                         });
                     }
                 });
+                let cut = &mut app.style.section.cuts[axis];
+                let was = *cut;
+                ui.horizontal(|ui| {
+                    if icons::button(ui, Icon::Flip, cut.flip, false, "Reverse Section Direction").clicked() {
+                        cut.flip = !cut.flip;
+                    }
+                    let step = ((hi[axis] - lo[axis]) / 400.0).max(1e-4) as f64;
+                    ui.add_sized(
+                        [100.0, 26.0],
+                        egui::DragValue::new(&mut cut.at).speed(step).max_decimals(2).suffix(" mm"),
+                    )
+                    .on_hover_text(format!(
+                        "Offset along {}, from the origin. Drag, or click to type",
+                        crate::section::AXES[axis]
+                    ));
+                });
+                ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(60.0);
+                ui.add(
+                    egui::Slider::new(&mut cut.at, lo[axis]..=hi[axis])
+                        .show_value(false)
+                        .clamping(egui::SliderClamping::Never),
+                );
+                if *cut != was {
+                    actions.push(Action::Redraw);
+                }
+                ui.separator();
+            }
+            ui.add_space(6.0);
+            let tip = "Drag the arrows in the view to move a plane.";
+            ui.label(RichText::new(tip).size(12.0).color(theme::MUTED));
         });
+    });
 }
 
 /// The empty window: what to do first.
@@ -1176,6 +1285,13 @@ fn context_menu(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>
                     )
                     .clicked()
                 };
+                if app.style.section.on && !app.ui.section_panel {
+                    if item(ui, "Section View Properties", "", true) {
+                        actions.push(Action::EditSection);
+                        actions.push(Action::CloseMenu);
+                    }
+                    ui.separator();
+                }
                 if let (Some(n), Some(name)) = (node, &name) {
                     ui.add(
                         egui::Label::new(RichText::new(name).size(11.5).color(theme::MUTED))
@@ -1207,7 +1323,7 @@ fn context_menu(ui: &mut egui::Ui, app: &mut AppState, actions: &mut Vec<Action>
                     actions.push(Action::Undo);
                     actions.push(Action::CloseMenu);
                 }
-                if item(ui, "Fit all", "F", true) {
+                if item(ui, "Zoom to Fit", "F", true) {
                     actions.push(Action::Fit);
                     actions.push(Action::CloseMenu);
                 }

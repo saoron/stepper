@@ -20,7 +20,7 @@ use stepper_gltf::json::parse;
 const FEED: &str = "https://api.github.com/repos/saoron/stepper/releases/latest";
 pub const PAGE: &str = "https://github.com/saoron/stepper/releases/latest";
 /// GitHub is asked at most this often, however often Stepper is opened.
-const EVERY: Duration = Duration::from_secs(6 * 3600);
+const EVERY: Duration = Duration::from_secs(3600);
 /// A staging folder this old was left by an update that was cut short.
 const STALE: Duration = Duration::from_secs(3600);
 /// The new version's time to show its window.
@@ -109,7 +109,7 @@ fn begin(next: Phase) -> bool {
     true
 }
 
-/// Check in the background, now and every few hours, unless switched off.
+/// Check in the background, now and every hour, unless switched off.
 /// `notify` is called whenever `phase` changes.
 pub fn start(notify: impl Fn() + Send + Sync + 'static) {
     if NOTIFY.set(Box::new(notify)).is_err() {
@@ -237,7 +237,7 @@ fn test_feed() -> Option<String> {
 // ------------------------------------------------------------------ checking
 
 /// The latest release if it is newer than this one. `cached`: an answer from
-/// the last few hours will do.
+/// the last hour will do.
 fn latest(cached: bool) -> Result<Option<Release>, String> {
     let feed = test_feed();
     let cache = data_dir().map(|d| d.join("latest-release.json")).filter(|_| feed.is_none());

@@ -24,6 +24,8 @@ pub enum Icon {
     Search,
     Flip,
     Update,
+    Check,
+    Cross,
 }
 
 /// Icon color when idle.
@@ -168,13 +170,15 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 }).collect::<Vec<_>>());
             }
         }
-        Icon::Section => {
-            // A box with its front corner cut out, the cut hatched.
-            closed(&[(1.75, 1.75), (14.25, 1.75), (14.25, 8.0), (8.0, 8.0), (8.0, 14.25), (1.75, 14.25)]);
-            line(&[(1.75, 6.25), (6.25, 1.75)]);
-            line(&[(1.75, 11.0), (11.0, 1.75)]);
-            line(&[(3.25, 14.25), (8.0, 9.5)]);
-            line(&[(9.5, 8.0), (14.25, 3.25)]);
+        Icon::Section => section(p, rect.expand(2.0 * s), color == theme::DISABLED),
+        Icon::Check => {
+            let st = Stroke::new(2.4 * s, color);
+            p.add(PathShape::line(vec![at(2.0, 8.5), at(6.25, 12.75), at(14.0, 3.75)], st));
+        }
+        Icon::Cross => {
+            let st = Stroke::new(2.4 * s, color);
+            p.add(PathShape::line(vec![at(3.0, 3.0), at(13.0, 13.0)], st));
+            p.add(PathShape::line(vec![at(13.0, 3.0), at(3.0, 13.0)], st));
         }
         Icon::Update => {
             // An arrow down into a tray.
@@ -196,6 +200,63 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 line(&[(x1 - 2.4 * dx, y1), (x1, y1), (x1, y1 - 2.4 * dy)]);
             }
         }
+    }
+}
+
+/// The section view's icon, as CAD users know it: a blue sleeve cut in half,
+/// the cut faces yellow.
+fn section(p: &Painter, rect: Rect, disabled: bool) {
+    let s = rect.width() / 16.0;
+    let at = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let tone = |r: u8, g: u8, b: u8| {
+        if disabled {
+            let l = ((r as u32 * 3 + g as u32 * 6 + b as u32) / 10) as u8;
+            Color32::from_gray(l / 3 + 160)
+        } else {
+            Color32::from_rgb(r, g, b)
+        }
+    };
+    let ink = Stroke::new(0.8 * s, tone(0x1d, 0x3f, 0x78));
+    // Half ellipses around x = 8: the sleeve and its bore, top and bottom.
+    const N: usize = 16;
+    let (outer, inner) = ((6.25, 3.0), (3.0, 1.45));
+    let (top, bottom) = (5.0, 14.0);
+    let arc = |(rx, ry): (f32, f32), y: f32| -> Vec<Pos2> {
+        (0..=N)
+            .map(|i| {
+                let a = std::f32::consts::PI * i as f32 / N as f32;
+                at(8.0 - rx * a.cos(), y - ry * a.sin())
+            })
+            .collect()
+    };
+    // A strip between two arcs, shaded across.
+    let strip = |a: &[Pos2], b: &[Pos2], shade: &dyn Fn(f32) -> Color32| {
+        let mut m = egui::Mesh::default();
+        for i in 0..=N {
+            let c = shade(i as f32 / N as f32);
+            m.colored_vertex(a[i], c);
+            m.colored_vertex(b[i], c);
+            if i > 0 {
+                let k = 2 * i as u32;
+                m.add_triangle(k - 2, k - 1, k);
+                m.add_triangle(k - 1, k, k + 1);
+            }
+        }
+        p.add(m);
+    };
+    let (rim, bore, end) = (arc(outer, top), arc(inner, top), arc(inner, bottom));
+    // The bore's far wall, lit from the left like the rest.
+    strip(&bore, &end, &|t| {
+        let k = |a: f32, b: f32| (a + (b - a) * t) as u8;
+        tone(k(40.0, 120.0), k(92.0, 175.0), k(170.0, 235.0))
+    });
+    strip(&rim, &bore, &|_| tone(0x9c, 0xc8, 0xf4));
+    for (a, b) in [(8.0 - outer.0, 8.0 - inner.0), (8.0 + inner.0, 8.0 + outer.0)] {
+        let face = Rect::from_min_max(at(a, top), at(b, bottom));
+        p.rect(face, 0.0, tone(0xf5, 0xc8, 0x42), ink, egui::StrokeKind::Middle);
+    }
+    for line in [rim, bore, end] {
+        p.add(PathShape::line(line, ink));
     }
 }
 

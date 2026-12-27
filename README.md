@@ -53,39 +53,40 @@ GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Wi
 
 ## Using it
 
-The keys are shown the Mac way. On Windows, use Ctrl for ⌘ (redo is Ctrl+Y). The mouse wheel and touchpad scrolling zoom, and a left-drag orbits.
+The keys are shown the Mac way. On Windows, use Ctrl for ⌘ (redo is Ctrl+Y). The mouse wheel and touchpad scrolling zoom. Names, icons, the middle mouse button and the view keys follow SolidWorks.
 
 | Action | Mouse / trackpad | Keys |
 |---|---|---|
-| Orbit | left-drag, two-finger scroll | |
-| Pan | right/middle-drag, ⇧ + two-finger scroll | |
-| Zoom (to cursor) | wheel, pinch, ⌘ + two-finger scroll | |
+| Rotate | middle-drag, left-drag, two-finger scroll | arrows; ⇧ for 90° |
+| Pan | ⌃ + middle-drag, right-drag, ⇧ + two-finger scroll | ⌘ + arrows |
+| Zoom (to cursor) | wheel, ⇧ + middle-drag, pinch, ⌘ + two-finger scroll | Z out, ⇧Z in |
 | Roll | trackpad rotate | |
-| Fit all | double-click, double-tap | F, Space |
-| Standard views | view cube (click a face, edge or corner; drag to orbit), toolbar | 0 Iso, 1 Front, 2 Back, 3 Left, 4 Right, 5 Top, 6 Bottom |
+| Zoom to fit | double-click (left or middle), double-tap | F, Space |
+| Standard views | view cube (click a face, edge or corner; drag to orbit), toolbar | 1 Front, 2 Back, 3 Left, 4 Right, 5 Top, 6 Bottom, 7 or 0 Iso (⌃ is optional) |
 | Select part | click (or in the tree) | Esc clears |
 | Hide / isolate a part | right-click or ⌃-click it (in the view or the tree) | |
 | Hide selected / show all | tree eye icon, right-click menu | H / ⇧H |
 | Hidden parts as see-through outlines, or gone | toolbar | G |
 | Undo / redo hide, isolate, show all | toolbar, right-click menu | ⌘Z / ⇧⌘Z (or ⌃Z / ⇧⌃Z) |
 | Explode | toolbar slider; all directions or along X / Y / Z | |
-| Section view (cut the model open) | toolbar; then the card below the model | S |
+| Section view (cut the model open) | toolbar; then the panel on the left, or the arrows in the view | S; ↩ accepts, Esc cancels |
 | Edges on/off, perspective/ortho | toolbar | E, P |
 | Open | drop a file, toolbar | ⌘O |
 
 ### Section view
 
-Press S (or the toolbar button) to cut the model open and see inside. A card below the model has a row for each of X, Y and Z:
+Press S (or the toolbar button) to cut the model open and see inside. The settings take the place of the tree:
 
-- Click the letter to cut across that axis. The side facing you is removed; the arrows button removes the other one.
-- Move the plane with the slider, or drag or type its position in millimetres.
-- With two or three planes, only the corner they share is removed, which leaves a quarter or an eighth cut out.
+- **Section 1** cuts along the Front, Top or Right plane. The side facing you is removed; the arrows button reverses it.
+- Move the plane by dragging its arrow in the view, with the slider, or by typing its offset from the origin in millimetres.
+- Tick **Section 2** and **Section 3** to remove only the corner the planes share, which leaves a quarter or an eighth cut out.
+- The check mark keeps the section and brings the tree back; the cross cancels. To change it later, right-click in the view and choose **Section View Properties**. The toolbar button switches the section off.
 
 Cut parts are filled in their own colour, hatched and outlined, and can be clicked like any other face. Only closed solids are filled: surface models, and bodies with a large face missing, show their inside instead. Where the status bar reports skipped faces, thin stray marks can also appear on a cut.
 
 ### Updates
 
-Stepper asks GitHub for its latest release when it is opened, at most every six hours. When there is a newer one, **Update** appears in the toolbar. One click downloads and installs it in the background, then restarts Stepper with the same file and view. If the new version does not start, the old one is put back.
+Stepper asks GitHub for its latest release when it is opened, at most once an hour. When there is a newer one, **Update** appears in the toolbar. One click downloads and installs it in the background, then restarts Stepper with the same file and view. If the new version does not start, the old one is put back.
 
 The download must match the checksum GitHub lists and, on macOS, be signed by the same developer. The **Check for updates** button in the toolbar (on macOS also in the Stepper menu) checks at once, and its window has a switch to turn automatic checks off. Versions up to 0.7.0 cannot update themselves: download the next one by hand.
 

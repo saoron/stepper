@@ -626,3 +626,22 @@ fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
     let t = clamp(in.t, 0.0, 1.0);
     return mix(g.bg_bottom, g.bg_top, t * t * (3.0 - 2.0 * t));
 }
+
+// The section view's planes, in world space.
+struct PlaneOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_plane(@location(0) p: vec3<f32>, @location(1) color: vec4<f32>) -> PlaneOut {
+    var o: PlaneOut;
+    o.pos = g.view_proj * vec4<f32>(p, 1.0);
+    o.color = color;
+    return o;
+}
+
+@fragment
+fn fs_plane(i: PlaneOut) -> @location(0) vec4<f32> {
+    return i.color;
+}

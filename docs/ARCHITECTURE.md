@@ -142,6 +142,7 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
     - A fullscreen pass then draws the caps at the plane's depth, hatched, with an outline where the neighbouring pixel's id differs. A pixel unlike its neighbours (a crack between two faces) takes after them. Picking runs the same count on one pixel.
     - Which triangles bound solids comes from the divergence theorem (`Mesh::solids`): a closed surface has ∮n dA = 0 and ∮x⊗n dA = V·I. A mesh that fails is split into bodies, and faces wound against their neighbours are found. This runs after the model is on screen, on the CPU meshes that are about to be freed, so loading does not wait for it.
     - The pipelines are made on first use. With the section view off, frames cost what they did. With it on, 1.4M triangles at 2800×1800 take 5.5 ms of GPU time instead of 1.2 ms (M1 Max).
+  - The section view's planes (`planes.rs`) are a few triangles rebuilt every frame, depth-tested so that parts hide them. Their names and drag arrows are egui shapes. An arrow moves its plane by the pointer's travel along it on the screen.
   - The view cube and context menu are egui shapes. Cube labels are text meshes mapped onto the faces, so they turn and foreshorten with the cube.
 - **Plan view.**
   - A scene with no depth (z extent under a millionth of its width) is a flat drawing. It opens from the top, in orthographic, on a light sheet instead of the blue gradient.
@@ -167,7 +168,7 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
 
 - **Default app on Windows** (`crates/app/src/default_app.rs`). Windows lets only the user choose defaults. On the first run Stepper asks; if the answer is yes it registers its file types under `HKEY_CURRENT_USER` (a ProgID, `Capabilities` and `RegisteredApplications`) and opens its page in Settings. A file in Stepper's settings folder records that it asked. Copies in the temporary folder, as when run from inside the zip, do not ask. If the registered .exe is gone at launch, the running one takes its place.
 - **Updates** (`crates/app/src/update.rs`, `resume.rs`).
-  - `releases/latest` of the GitHub API names the version, the zip for this system and its SHA-256. The answer is kept for six hours in Stepper's settings folder. Releases must keep the asset names `…-macOS.zip` and `…-Windows-x64.zip`, with `Stepper.app` or `Stepper.exe` at the top.
+  - `releases/latest` of the GitHub API names the version, the zip for this system and its SHA-256. The answer is kept for an hour in Stepper's settings folder. Releases must keep the asset names `…-macOS.zip` and `…-Windows-x64.zip`, with `Stepper.app` or `Stepper.exe` at the top.
   - Downloads use the system's `curl`, and archives `ditto` or `tar`, so there is no HTTP or TLS code in the app.
   - The zip is unpacked in `.stepper-update` beside the app, so the swap is two renames on one volume. Windows allows renaming a running .exe, though not deleting it.
   - On macOS the new app must pass `codesign --verify` against a requirement made from the running copy's identifier and team. A copy without a team (built from source) and Windows rely on the checksum alone.
@@ -222,8 +223,9 @@ The same code builds for Windows; only the platform shell differs.
 | `STEPPER_RCLICK=fx,fy` | With capture: open the right-click menu there. |
 | `STEPPER_VIEW=x,y,z` | With capture: look from that direction, as a view cube click does. |
 | `STEPPER_HIDE=name[,name…]` | With capture: hide the tree nodes with those names first (shows the ghosts). |
-| `STEPPER_PANEL=mcp\|update\|default` | With capture: open the "Install MCP" or "Software update" window, or the offer to be the default app. |
+| `STEPPER_PANEL=mcp\|update\|default\|section` | With capture: open the section settings, or the "Install MCP" or "Software update" window, or the offer to be the default app. |
 | `STEPPER_SECTION=y,-x=12.5` | With capture or bench: section view with these planes (`-` removes the low side; without a position, through the middle). |
+| `STEPPER_DRAG=y,dx,dy` | With capture and `STEPPER_PANEL=section`: drag the section plane's arrow by that many pixels. |
 | `STEPPER_UPDATE_FEED=url` | Look for updates there (JSON like GitHub's `releases/latest`), at once and without the cache. |
 | `STEPPER_UPDATE_NOW=1` | Install an update as soon as it is found, without a click. |
 | `STEPPER_EXPLODE=t[,x\|y\|z]` | With capture: explode by `t` (0–1), in all directions or along one axis. |

@@ -17,6 +17,7 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod macos;
 mod mcp;
+mod planes;
 mod render;
 mod resume;
 mod section;
@@ -122,7 +123,19 @@ struct Drag {
     last: Vec2,
     moved: bool,
     pan: bool,
+    zoom: bool,
     pivot: Vec3,
+    /// Moving a section plane by its arrow.
+    plane: Option<PlaneDrag>,
+}
+
+#[derive(Clone, Copy)]
+struct PlaneDrag {
+    axis: usize,
+    /// Where the plane was.
+    from: f32,
+    /// Millimetres per pixel moved, along the arrow on the screen.
+    per_px: Vec2,
 }
 
 pub struct AppState {
@@ -168,6 +181,9 @@ pub struct AppState {
     /// Show hidden objects as ghosts (in 3D; a drawing's hidden layers
     /// stay gone).
     pub ghosts: bool,
+    /// The section view before its settings were opened, to cancel to.
+    section_before: section::Section,
+    last_middle: Option<Instant>,
     /// At launch, hold the first frame briefly so a document delivered by the
     /// OS can start loading before the (blocking) first drawable acquire.
     startup_hold: Option<Instant>,
@@ -301,6 +317,8 @@ impl AppState {
             plan_view: false,
             ortho_before_plan: false,
             ghosts: true,
+            section_before: Default::default(),
+            last_middle: None,
             startup_hold: None,
             update: update::phase(),
             resume: resume.and_then(|r| r.view),
@@ -364,6 +382,7 @@ impl AppState {
                 self.anim = None;
                 self.style.explode = 0.0;
                 self.style.section = Default::default();
+                self.ui.section_panel = false;
                 self.ui.expanded.clear();
                 self.ui.filter.clear();
                 self.ui.scroll_to = None;
@@ -873,8 +892,10 @@ impl AppState {
         if self.doc.is_none() || self.plan_view {
             return;
         }
+        self.section_before = self.style.section;
         let s = &mut self.style.section;
         s.on = !s.on;
+        self.ui.section_panel = s.on;
         if s.on && !s.active() {
             // Across the axis the viewer looks along the most, X or Y first:
             // most things stand on Z.
@@ -903,6 +924,97 @@ impl AppState {
             self.style.section.cut_toward(axis, forward);
         }
         self.window.request_redraw();
+    }
+
+    /// Section `k` (0 to 2) goes across `axis` instead.
+    fn section_plane(&mut self, k: usize, axis: usize) {
+        let old = self.ui.section_order[k];
+        if self.style.section.cuts[axis].on {
+            return;
+        }
+        self.style.section.cuts[old].on = false;
+        self.section_axis(axis);
+        if let Some(j) = self.ui.section_order.iter().position(|a| *a == axis) {
+            self.ui.section_order.swap(k, j);
+        }
+    }
+
+    fn close_section(&mut self, keep: bool) {
+        self.ui.section_panel = false;
+        if !keep {
+            self.style.section = self.section_before;
+        }
+        self.window.request_redraw();
+    }
+
+    fn edit_section(&mut self) {
+        self.section_before = self.style.section;
+        self.ui.section_panel = true;
+        self.window.request_redraw();
+    }
+
+    /// The planes to draw now.
+    fn shown_planes(&self) -> [Option<planes::Plane>; 3] {
+        let s = &self.style.section;
+        let bounds = self.visible_bounds().filter(|_| self.ui.section_panel && s.on);
+        std::array::from_fn(|axis| {
+            let c = s.cuts[axis];
+            bounds.filter(|_| c.on).map(|b| planes::Plane::new(axis, c.at, c.flip, b))
+        })
+    }
+
+    /// Where a point is in the window, in pixels.
+    pub fn project(&self, p: Vec3) -> Option<Vec2> {
+        let c = self.cam.view_proj() * p.extend(1.0);
+        let v = self.viewport();
+        (c.w > 1e-6).then(|| Vec2::new((c.x / c.w + 1.0) * 0.5 * v.x, (1.0 - c.y / c.w) * 0.5 * v.y))
+    }
+
+    /// The arrow that moves a section plane, from its middle toward the
+    /// removed side: both ends in pixels.
+    pub fn plane_handle(&self, axis: usize) -> Option<(Vec2, Vec2)> {
+        let (c, tip) = self.handle_ends(axis)?;
+        Some((self.project(c)?, self.project(tip)?))
+    }
+
+    fn handle_ends(&self, axis: usize) -> Option<(Vec3, Vec3)> {
+        let p = self.style.planes[axis]?;
+        let c = p.center();
+        // As long on the screen whatever the zoom.
+        let depth = if self.cam.ortho { self.cam.dist } else { (c - self.cam.eye()).dot(self.cam.forward()) };
+        let points = 2.0 * depth.max(0.0) * (self.cam.fov_y * 0.5).tan() / self.viewport().y
+            * self.egui_ctx.pixels_per_point();
+        let n = Vec3::AXES[axis] * if p.flip { -1.0 } else { 1.0 };
+        Some((c, c + n * 64.0 * points))
+    }
+
+    /// The section plane whose arrow is at a pixel.
+    pub fn handle_at(&self, px: Vec2) -> Option<usize> {
+        let near = 11.0 * self.egui_ctx.pixels_per_point();
+        (0..3).find(|&axis| {
+            self.plane_handle(axis).is_some_and(|(a, b)| {
+                let d = b - a;
+                let t = ((px - a).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                (a + d * t - px).length() < near
+            })
+        })
+    }
+
+    pub fn dragged_plane(&self) -> Option<usize> {
+        Some(self.drag.as_ref()?.plane?.axis)
+    }
+
+    fn plane_drag(&self, axis: usize) -> Option<PlaneDrag> {
+        let (c, tip) = self.handle_ends(axis)?;
+        let (a, b) = (self.project(c)?, self.project(tip)?);
+        let (d, mm) = (b - a, (tip - c)[axis]);
+        // Seen end on, an arrow has no direction: up moves it away.
+        let per_px = if d.length() > 12.0 {
+            d * mm / d.length_squared()
+        } else {
+            Vec2::new(0.0, -mm.abs() / 64.0 * self.cam.forward()[axis].signum())
+        };
+        Some(PlaneDrag { axis, from: self.style.section.cuts[axis].at, per_px })
     }
 
     /// Where section planes can usefully go: across the whole model, as far
@@ -938,6 +1050,10 @@ impl AppState {
                 }
                 "g" | "G" => self.toggle_ghosts(),
                 "s" | "S" if !cmd => self.toggle_section(),
+                "z" => self.zoom(1.25),
+                "Z" => self.zoom(0.8),
+                // Ctrl+7 in SolidWorks.
+                "7" => self.set_view(View::Iso),
                 "h" | "H" if self.modifiers.shift_key() => self.show_all(),
                 "h" | "H" => {
                     if let Some(n) = self.selected {
@@ -952,7 +1068,30 @@ impl AppState {
                 }
             },
             Key::Named(NamedKey::Escape) if self.ui.menu.is_some() => self.close_menu(),
+            Key::Named(NamedKey::Escape) if self.ui.section_panel => self.close_section(false),
+            Key::Named(NamedKey::Enter) if self.ui.section_panel => self.close_section(true),
             Key::Named(NamedKey::Escape) => self.select(None),
+            Key::Named(
+                k @ (NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::ArrowUp | NamedKey::ArrowDown),
+            ) => {
+                let d = match k {
+                    NamedKey::ArrowLeft => Vec2::NEG_X,
+                    NamedKey::ArrowRight => Vec2::X,
+                    NamedKey::ArrowUp => Vec2::NEG_Y,
+                    _ => Vec2::Y,
+                };
+                self.anim = None;
+                let (vh, target) = (self.gpu.config.height as f32, self.cam.target);
+                if cmd {
+                    self.cam.pan(d * vh * 0.05, vh, target);
+                } else {
+                    // 15 degrees, or a quarter turn; `orbit` turns 216 over
+                    // the window's height.
+                    let angle = if self.modifiers.shift_key() { 90.0 } else { 15.0 };
+                    self.cam.orbit(d * vh * angle / 216.0, vh, target);
+                }
+                self.window.request_redraw();
+            }
             Key::Named(NamedKey::Space) => self.fit(),
             _ => {}
         }
@@ -1022,7 +1161,15 @@ impl AppState {
                         d.moved = true;
                     }
                     let vh = self.gpu.config.height as f32;
-                    if d.pan {
+                    if let Some(m) = d.plane {
+                        let at = m.from + (p - d.start).dot(m.per_px);
+                        let range = self.section_range();
+                        let cut = &mut self.style.section.cuts[m.axis];
+                        cut.at = range.map_or(at, |(lo, hi)| at.clamp(lo[m.axis], hi[m.axis]));
+                    } else if d.zoom {
+                        // Up is closer.
+                        self.cam.zoom_at((delta.y * 0.006).exp(), d.pivot);
+                    } else if d.pan {
                         // Panning is perpendicular to the view, so the grabbed
                         // point's depth (and thus the pan scale) stays constant.
                         self.cam.pan(delta, vh, d.pivot);
@@ -1043,9 +1190,20 @@ impl AppState {
                             return;
                         }
                     }
-                    let pan = button != MouseButton::Left
-                        || self.modifiers.shift_key()
-                        || self.modifiers.super_key();
+                    let m = self.modifiers;
+                    let plane = self
+                        .handle_at(self.mouse)
+                        .filter(|_| button == MouseButton::Left)
+                        .and_then(|axis| self.plane_drag(axis));
+                    // The middle button as in SolidWorks: turn, with Ctrl
+                    // pan, with Shift zoom, and twice to fit.
+                    let middle = button == MouseButton::Middle;
+                    let zoom = middle && m.shift_key();
+                    let pan = match button {
+                        MouseButton::Left => m.shift_key() || m.super_key(),
+                        MouseButton::Middle => m.control_key() || m.super_key(),
+                        _ => true,
+                    };
                     // Orbit pivot / pan grab point: whatever is under the cursor.
                     let pivot = self
                         .pick(self.mouse)
@@ -1057,12 +1215,15 @@ impl AppState {
                         last: self.mouse,
                         moved: false,
                         pan,
+                        zoom,
                         pivot,
+                        plane,
                     });
                 }
                 ElementState::Released => {
                     if let Some(d) = self.drag.take()
                         && !d.moved
+                        && d.plane.is_none()
                     {
                         // Right click, or control-click (the Mac convention).
                         let ctrl = self.modifiers.control_key();
@@ -1070,6 +1231,15 @@ impl AppState {
                             MouseButton::Right => self.open_menu(d.last),
                             MouseButton::Left if ctrl => self.open_menu(d.last),
                             MouseButton::Left => self.click(d.last),
+                            MouseButton::Middle => {
+                                let now = Instant::now();
+                                let twice = |t: Instant| now - t < Duration::from_millis(350);
+                                if self.last_middle.take().is_some_and(twice) {
+                                    self.fit();
+                                } else {
+                                    self.last_middle = Some(now);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -1180,6 +1350,7 @@ impl AppState {
         let now = Instant::now();
         self.frame_ms = (now - self.last_frame).as_secs_f32() * 1000.0;
         self.last_frame = now;
+        self.style.planes = self.shown_planes();
         let raw = self.egui_state.take_egui_input(&self.window);
         let ctx = self.egui_ctx.clone();
         let mut actions = Vec::new();
@@ -1189,6 +1360,7 @@ impl AppState {
         for a in actions {
             self.apply(a, event_loop);
         }
+        self.style.planes = self.shown_planes();
         if std::mem::take(&mut self.pending_fit) {
             self.fit_now();
         }
@@ -1295,6 +1467,9 @@ impl AppState {
             if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "update") {
                 self.ui.update = true;
             }
+            if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "section") {
+                self.edit_section();
+            }
             if std::env::var("STEPPER_PANEL").is_ok_and(|v| v == "default") {
                 self.ui.default_app = true;
             }
@@ -1312,6 +1487,28 @@ impl AppState {
                     _ => ui::ExplodeMode::Radial,
                 };
                 self.update_explode();
+            }
+        }
+        // STEPPER_DRAG=y,dx,dy moves the section plane across Y by dragging its
+        // arrow that many pixels.
+        if capture.is_some() && self.capture_frames == 3
+            && let Ok(v) = std::env::var("STEPPER_DRAG")
+        {
+            let mut it = v.split(',');
+            let axis = it.next().and_then(|a| section::AXES.iter().position(|n| n.eq_ignore_ascii_case(a)));
+            let d: Vec<f32> = it.filter_map(|x| x.parse().ok()).collect();
+            if let (Some((a, b)), &[dx, dy]) = (axis.and_then(|i| self.plane_handle(i)), &d[..]) {
+                let device_id = winit::event::DeviceId::dummy();
+                let to = |p: Vec2| WindowEvent::CursorMoved {
+                    device_id,
+                    position: winit::dpi::PhysicalPosition::new(p.x as f64, p.y as f64),
+                };
+                let button = |state| WindowEvent::MouseInput { device_id, state, button: MouseButton::Left };
+                let from = (a + b) * 0.5;
+                for e in [to(from), button(ElementState::Pressed), to(from + Vec2::new(dx, dy)), button(ElementState::Released)] {
+                    self.window_event(event_loop, e);
+                }
+                eprintln!("dragged to {:?}, selected {:?}", self.style.section.cuts.map(|c| c.at), self.selected);
             }
         }
         let shoot = capture
@@ -1451,6 +1648,9 @@ impl AppState {
             ui::Action::ToggleGhosts => self.toggle_ghosts(),
             ui::Action::ToggleSection => self.toggle_section(),
             ui::Action::SectionAxis(i) => self.section_axis(i),
+            ui::Action::SectionPlane(k, i) => self.section_plane(k, i),
+            ui::Action::EditSection => self.edit_section(),
+            ui::Action::CloseSection(keep) => self.close_section(keep),
             ui::Action::CloseMenu => self.close_menu(),
             ui::Action::OpenMcp => {
                 self.ui.mcp = Some(ui::McpPanel::new());

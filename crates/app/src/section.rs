@@ -69,6 +69,20 @@ impl Section {
     }
 }
 
+/// The axes of Section 1, 2 and 3: those in use first, keeping their order in
+/// `was`, then the rest as the planes are listed.
+pub fn order(was: [usize; 3], s: &Section) -> [usize; 3] {
+    let mut out: Vec<usize> = Vec::new();
+    for on in [true, false] {
+        for a in was.into_iter().chain(crate::planes::ORDER) {
+            if s.cuts[a].on == on && !out.contains(&a) {
+                out.push(a);
+            }
+        }
+    }
+    [out[0], out[1], out[2]]
+}
+
 /// Where the ray `o + t d` (t ≥ `from`) comes out of the removed region.
 /// As `cut_exit` in the shaders.
 pub fn exit(planes: &[[f32; 4]; 3], o: Vec3, d: Vec3, from: f32) -> Option<f32> {
@@ -92,6 +106,18 @@ pub fn exit(planes: &[[f32; 4]; 3], o: Vec3, d: Vec3, from: f32) -> Option<f32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_keep_their_order() {
+        let mut s = Section::parse("x", Vec3::ZERO).unwrap();
+        assert_eq!(order([0; 3], &s), [0, 1, 2]);
+        s.cuts[2].on = true;
+        assert_eq!(order([0, 1, 2], &s), [0, 2, 1]);
+        s.cuts[1].on = true;
+        assert_eq!(order([0, 2, 1], &s), [0, 2, 1]);
+        s.cuts[0].on = false;
+        assert_eq!(order([0, 2, 1], &s), [2, 1, 0]);
+    }
 
     #[test]
     fn rays_leave_the_removed_region() {

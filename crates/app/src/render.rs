@@ -2,6 +2,7 @@
 //! rendering with MSAA, and single-pixel id/depth picking.
 
 use crate::camera::Camera;
+use crate::planes::{self, Plane};
 use crate::section::{self, Section};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3};
@@ -609,6 +610,8 @@ pub struct Style {
     /// Explode amount, 0..1: scales the offsets given to `set_offsets`.
     pub explode: f32,
     pub section: Section,
+    /// The section view's planes to show, by axis (window only).
+    pub planes: [Option<Plane>; 3],
 }
 
 impl Default for Style {
@@ -620,6 +623,7 @@ impl Default for Style {
             background_bottom: crate::brand::VIEW_BOTTOM,
             explode: 0.0,
             section: Section::default(),
+            planes: [None; 3],
         }
     }
 }
@@ -646,6 +650,9 @@ pub struct Renderer {
     /// Some object is hidden: the ghost pass has something to draw.
     any_hidden: bool,
     bg: wgpu::RenderPipeline,
+    plane: wgpu::RenderPipeline,
+    plane_buf: wgpu::Buffer,
+    plane_vertices: u32,
     pick: wgpu::RenderPipeline,
     pick_line: wgpu::RenderPipeline,
     pick_color: wgpu::Texture,
@@ -1084,6 +1091,28 @@ impl Renderer {
             Default::default(),
         );
 
+        const PLANE: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
+        let plane = pipeline(
+            "planes",
+            "vs_plane",
+            "fs_plane",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<planes::Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &PLANE,
+            })],
+            tri,
+            depth(false, wgpu::CompareFunction::GreaterEqual),
+            &blend_targets,
+            wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+        );
+        let plane_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("planes"),
+            size: (planes::MAX_VERTICES * size_of::<planes::Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let one = wgpu::Extent3d {
             width: 1,
             height: 1,
@@ -1128,6 +1157,9 @@ impl Renderer {
             offsets_cap,
             shader,
             layout,
+            plane,
+            plane_buf,
+            plane_vertices: 0,
             cut: None,
             bgl,
             bind,
@@ -1391,6 +1423,11 @@ impl Renderer {
                 );
             }
         }
+        if self.plane_vertices > 0 {
+            pass.set_pipeline(&self.plane);
+            pass.set_vertex_buffer(0, self.plane_buf.slice(..));
+            pass.draw(0..self.plane_vertices, 0..1);
+        }
         if style.ghosts && self.any_hidden {
             pass.set_pipeline(ghost);
             pass.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -1473,6 +1510,9 @@ impl Renderer {
         let g = self.globals_for(cam, cam.view_proj(), style, gpu.config.height as f32);
         gpu.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        let v = planes::vertices(&style.planes, cam, g.lens[3]);
+        gpu.queue.write_buffer(&self.plane_buf, 0, bytemuck::cast_slice(&v));
+        self.plane_vertices = v.len() as u32;
 
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [gpu.config.width, gpu.config.height],
