@@ -1,6 +1,11 @@
 # Builds and tests Stepper on Windows and macOS for every push and pull
-# request. A tag vX.Y.Z also signs and notarizes the macOS app and publishes
-# a GitHub release with both platforms' packages.
+# request. A tag vX.Y.Z publishes a GitHub release with both platforms'
+# packages: those of a run that already passed on the same commit, or, if
+# there is none, ones it builds, signs and notarizes itself.
+#
+# To release: run this workflow on the branch, and tag the commit once it
+# passes. Running it again with "rehearse" ticked does all a tag would do,
+# short of publishing.
 #
 # macOS signing secrets (without them the app is signed ad hoc, and a tag
 # build fails rather than publish it):
@@ -17,6 +22,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      rehearse:
+        description: Do what a release tag would do, without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,8 +39,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  tested:
+    name: Find tested packages
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.rehearse
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(scripts/tested-run.sh "$GITHUB_SHA" "$GITHUB_REPOSITORY")
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  # Both builds also run when "tested" was skipped (no tag) or failed.
   windows:
     name: Windows x64
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -101,6 +133,8 @@ jobs:
 
   macos:
     name: macOS universal
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
     runs-on: macos-15
     env:
       HAVE_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
@@ -164,7 +198,7 @@ jobs:
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          REQUIRE_NOTARIZATION: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
+          REQUIRE_NOTARIZATION: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.rehearse) && '1' || '' }}
           SKIP_WINDOWS: "1"
         run: scripts/release.sh
 
@@ -207,11 +241,16 @@ jobs:
 
   release:
     name: Publish the release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos]
+    needs: [tested, windows, macos]
+    if: >-
+      ${{ !cancelled()
+      && (startsWith(github.ref, 'refs/tags/v') || inputs.rehearse)
+      && (needs.tested.outputs.run != ''
+      || (needs.windows.result == 'success' && needs.macos.result == 'success')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
 
@@ -220,13 +259,17 @@ jobs:
           pattern: packages-*
           path: dist
           merge-multiple: true
+          # Another run's packages need a token; this run's do not.
+          run-id: ${{ needs.tested.outputs.run || github.run_id }}
+          github-token: ${{ needs.tested.outputs.run && github.token || '' }}
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          REHEARSE: ${{ inputs.rehearse && '1' || '' }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          if [ -z "$REHEARSE" ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
@@ -234,5 +277,10 @@ jobs:
           ls -l dist
           (cd dist && sha256sum *) | tee "$RUNNER_TEMP/sums.txt"
           printf '\n## SHA-256\n\n```\n%s\n```\n' "$(cat "$RUNNER_TEMP/sums.txt")" >> "$RUNNER_TEMP/notes.md"
+          if [ -n "$REHEARSE" ]; then
+            cat "$RUNNER_TEMP/notes.md"
+            echo "Rehearsal: Stepper $version was not published"
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
             --title "Stepper $version" --notes-file "$RUNNER_TEMP/notes.md"

@@ -49,7 +49,15 @@ Browsers give it one thread, so an 84 MB STEP board loads in about 0.5 s there, 
 
 ### Releases
 
-GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Windows and macOS. It renders `testdata/stairs.step`, `testdata/drawing.dxf`, `testdata/assembly-meshopt.glb` and `testdata/solids-binary.stl` in the window, and the GLB through `stepper --mcp`, and keeps the screenshots. Pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` also signs and notarizes the macOS app with the Developer ID in the repository secrets, then publishes a release with the DMG, the macOS zip and the Windows zip. `scripts/release.sh` does the same on a Mac (see the comments at its top for the signing settings).
+GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Windows and macOS. It renders `testdata/stairs.step`, `testdata/drawing.dxf`, `testdata/assembly-meshopt.glb` and `testdata/solids-binary.stl` in the window, and the GLB through `stepper --mcp`, and keeps the screenshots. The macOS app is signed and notarized with the Developer ID in the repository secrets.
+
+To release:
+
+1. Set the version in `Cargo.toml` and "What's new" in `packaging/release-notes.md`, and push them on a branch.
+2. Run the workflow on it: `gh workflow run build.yml --ref <branch>`.
+3. When it passes, move `main` to that commit and push the tag `vX.Y.Z`. The release gets the DMG, the macOS zip and the Windows zip which that run built and tested. Without a passing run of the same commit, the tag builds its own.
+
+To try steps 2 and 3 without publishing, run the workflow a second time with `-f rehearse=true`. `scripts/release.sh` builds the packages on a Mac (see the comments at its top for the signing settings).
 
 ## Using it
 
