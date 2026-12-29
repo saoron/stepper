@@ -3,9 +3,7 @@
 
 ## What's new
 
-- **Section View works as in SolidWorks.** It has the familiar icon, and its settings open where the tree was: a check mark and a cross, up to three sections, and Front, Top or Right for each. The cutting plane shows in the model, with an arrow to drag it by. To change a section later, right-click and choose **Section View Properties**.
-- **SolidWorks mouse and keys.** Middle-drag now rotates (it used to pan); with Ctrl it pans and with Shift it zooms, and a middle double-click fits the view. The arrow keys rotate, Z and Shift+Z zoom, and Ctrl+1 to Ctrl+7 pick the standard views.
-- **Updates show up sooner.** Stepper looks for a new version every hour instead of every six.
+- **Germanium windows shine.** A part with `Ge` or `germanium` as a word in its name is drawn with the sheen of a coated infrared window: violet through green to pale gold, with a soft glare that moves as you turn the model. It works in every format that names its parts.
 
 Stepper 0.8.0 and later can update themselves to this version. From 0.7.0 or earlier, download it below.
 
