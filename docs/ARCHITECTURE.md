@@ -130,6 +130,7 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
   - Drawing fills have a zero normal; the fragment shader shades those flat, and the selection and hover tints still apply.
     - Their draw order rides in the normal's w and becomes a tiny depth bias, so coplanar fills stack in file order with no z-fighting.
     - In orthographic the bias is in clip space; in perspective it is relative.
+  - Coated optics: a part whose name has the word `Ge` or `germanium` gets the sheen of an anti-reflection coating, since CAD files carry only a flat tint for it. The pattern's centre and radius are instance data, so these parts are always GPU-instanced, even when used once. The colours are offsets from the usual tint, so the part's own colour still counts.
   - Lines carry their own colour.
   - Hidden objects collapse in the vertex shaders, except in a ghost pass drawn last, which takes only hidden objects.
     - The ghost pass is alpha-blended and depth-tested against the visible parts, without writing depth.

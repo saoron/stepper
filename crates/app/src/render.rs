@@ -49,20 +49,62 @@ struct InstanceRaw {
     r1: [f32; 4],
     r2: [f32; 4],
     id: u32,
-    _pad: [u32; 3],
+    /// A coated optic: the centre (mesh space) and radius (world) of its
+    /// coating's colour pattern. Radius 0: an ordinary part.
+    optic: [f32; 4],
 }
 
 impl InstanceRaw {
-    fn new(m: &Mat4, id: u32) -> Self {
+    fn new(m: &Mat4, id: u32, optic: [f32; 4]) -> Self {
+        // The radius is used in world space: glTF meshes are often in metres.
+        let scale = m.determinant().abs().cbrt();
+        let optic = [optic[0], optic[1], optic[2], optic[3] * scale];
         let r = m.transpose();
         InstanceRaw {
             r0: r.x_axis.to_array(),
             r1: r.y_axis.to_array(),
             r2: r.z_axis.to_array(),
             id,
-            _pad: [0; 3],
+            optic,
         }
     }
+}
+
+/// Whether a part's name says it is germanium, as in "Ge window": an
+/// infrared window or lens, drawn with the sheen of its coating. CAD files
+/// carry only a flat colour for it. "GE" is left alone: that is a company.
+fn names_germanium(name: &str) -> bool {
+    name.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == "Ge" || w.eq_ignore_ascii_case("germanium"))
+}
+
+fn is_optic(scene: &Scene, instance: usize) -> bool {
+    let node = scene.instances[instance].node as usize;
+    scene.nodes.get(node).is_some_and(|n| names_germanium(&n.name))
+}
+
+/// Which meshes are drawn as GPU instances: those used more than once, and
+/// coated optics, whose pattern is per-instance data. The others are baked.
+fn shared_meshes(scene: &Scene) -> Vec<bool> {
+    let mut uses = vec![0u32; scene.meshes.len()];
+    for (ii, i) in scene.instances.iter().enumerate() {
+        uses[i.mesh as usize] += if is_optic(scene, ii) { 2 } else { 1 };
+    }
+    uses.iter().map(|n| *n > 1).collect()
+}
+
+/// Centre and radius of a coating's pattern on this mesh.
+fn pattern_of(m: &Mesh) -> [f32; 4] {
+    let Some((lo, hi)) = m.bounds() else {
+        return [0.0; 4];
+    };
+    let c = (Vec3::from_array(lo) + Vec3::from_array(hi)) * 0.5;
+    let r2 = m
+        .positions
+        .iter()
+        .map(|p| c.distance_squared(Vec3::from_array(*p)))
+        .fold(0.0, f32::max);
+    c.extend(r2.sqrt()).to_array()
 }
 
 #[repr(C)]
@@ -123,16 +165,13 @@ pub struct GpuModel {
 impl GpuModel {
     pub fn build(device: &wgpu::Device, scene: &Scene) -> GpuModel {
         let t0 = std::time::Instant::now();
-        let mut uses = vec![0u32; scene.meshes.len()];
-        for i in &scene.instances {
-            uses[i.mesh as usize] += 1;
-        }
+        let shared = shared_meshes(scene);
         let mut verts: Vec<Vertex> = Vec::new();
         let mut opaque_idx: Vec<u32> = Vec::new();
         let mut trans_idx: Vec<u32> = Vec::new();
         let mut lines: Vec<LineVertex> = Vec::new();
         let mut wires: Vec<LineVertex> = Vec::new();
-        let mut instances: Vec<InstanceRaw> = vec![InstanceRaw::new(&Mat4::IDENTITY, 0)];
+        let mut instances: Vec<InstanceRaw> = vec![InstanceRaw::new(&Mat4::IDENTITY, 0, [0.0; 4])];
         let mut opaque = Vec::new();
         let mut transparent = Vec::new();
         let mut line_draws = Vec::new();
@@ -177,12 +216,12 @@ impl GpuModel {
             }
         };
 
-        // 1. Baked batch: meshes used once, transformed to world space.
+        // 1. Baked batch: meshes not shared, transformed to world space.
         let (bo0, bt0) = (opaque_idx.len() as u32, trans_idx.len() as u32);
         let bl0 = lines.len() as u32;
         let bw0 = wires.len() as u32;
         for (ii, inst) in scene.instances.iter().enumerate() {
-            if uses[inst.mesh as usize] != 1 {
+            if shared[inst.mesh as usize] {
                 continue;
             }
             let m = &scene.meshes[inst.mesh as usize];
@@ -249,7 +288,7 @@ impl GpuModel {
         // 2. Instanced meshes: stored once in local space.
         let mut by_mesh: Vec<Vec<usize>> = vec![Vec::new(); scene.meshes.len()];
         for (ii, inst) in scene.instances.iter().enumerate() {
-            if uses[inst.mesh as usize] > 1 {
+            if shared[inst.mesh as usize] {
                 by_mesh[inst.mesh as usize].push(ii);
             }
         }
@@ -259,10 +298,12 @@ impl GpuModel {
             }
             let m = &scene.meshes[mi];
             let inst0 = instances.len() as u32;
+            let optic = pattern_of(m);
             for &ii in insts {
                 instances.push(InstanceRaw::new(
                     &scene.instances[ii].transform,
                     ii as u32 + 1,
+                    if is_optic(scene, ii) { optic } else { [0.0; 4] },
                 ));
             }
             let n = insts.len() as u32;
@@ -391,6 +432,8 @@ pub struct Caps {
     meshes: Vec<Mesh>,
     /// Per instance: its mesh, and whether it is mirrored.
     instances: Vec<(u32, bool)>,
+    /// Per mesh, as `GpuModel::build` had it.
+    shared: Vec<bool>,
     device: wgpu::Device,
     out: Arc<OnceLock<wgpu::Buffer>>,
 }
@@ -399,6 +442,7 @@ impl Caps {
     /// Takes the meshes out of `scene`, which `model` was built from.
     pub fn new(device: &wgpu::Device, scene: &mut Scene, model: &GpuModel) -> Caps {
         Caps {
+            shared: shared_meshes(scene),
             meshes: std::mem::take(&mut scene.meshes),
             instances: scene
                 .instances
@@ -412,23 +456,19 @@ impl Caps {
 
     pub fn build(self) {
         let solids: Vec<Vec<Solid>> = self.meshes.par_iter().map(|m| m.solids()).collect();
-        let mut uses = vec![0u32; self.meshes.len()];
-        for (m, _) in &self.instances {
-            uses[*m as usize] += 1;
-        }
         // Colour, and in alpha the winding: 0 open, 1 inward, 2 outward.
         let pack = |s: &Solid, turned: bool| {
             let sign = if turned { -s.sign } else { s.sign };
             s.color & 0xff_ffff | [1, 0, 2][(sign + 1) as usize] << 24
         };
-        // In the order `GpuModel::build` lays vertices out: meshes used once,
+        // In the order `GpuModel::build` lays vertices out: unshared meshes,
         // by instance (in world space, where a mirrored one winds the other
         // way), then the shared ones.
         let mut v: Vec<u32> = Vec::new();
-        for &(m, mirrored) in self.instances.iter().filter(|i| uses[i.0 as usize] == 1) {
+        for &(m, mirrored) in self.instances.iter().filter(|i| !self.shared[i.0 as usize]) {
             v.extend(solids[m as usize].iter().map(|s| pack(s, mirrored)));
         }
-        for (s, _) in solids.iter().zip(&uses).filter(|(_, n)| **n > 1) {
+        for (s, _) in solids.iter().zip(&self.shared).filter(|(_, s)| **s) {
             v.extend(s.iter().map(|s| pack(s, false)));
         }
         if v.is_empty() {
@@ -676,8 +716,10 @@ fn vertex_layouts() -> [wgpu::VertexBufferLayout<'static>; 3] {
         wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 2 => Unorm8x4, 3 => Uint32];
     const LINE: [wgpu::VertexAttribute; 3] =
         wgpu::vertex_attr_array![0 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
-    const INST: [wgpu::VertexAttribute; 4] =
-        wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32];
+    // Location 8 is the cut faces' (see `CutPipelines`).
+    const INST: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 9 => Float32x4
+    ];
     [
         wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
@@ -1996,6 +2038,16 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::half;
+
+    #[test]
+    fn germanium_is_told_by_name() {
+        for n in ["Front Ge disc", "Ge_window", "germanium lens", "GERMANIUM"] {
+            assert!(super::names_germanium(n), "{n}");
+        }
+        for n in ["Window edge seal", "Gear", "GE motor", "Hinge", ""] {
+            assert!(!super::names_germanium(n), "{n}");
+        }
+    }
 
     #[test]
     fn half_floats() {

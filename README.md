@@ -98,6 +98,10 @@ Stepper asks GitHub for its latest release when it is opened, at most once an ho
 
 The download must match the checksum GitHub lists and, on macOS, be signed by the same developer. The **Check for updates** button in the toolbar (on macOS also in the Stepper menu) checks at once, and its window has a switch to turn automatic checks off. Versions up to 0.7.0 cannot update themselves: download the next one by hand.
 
+### Germanium windows
+
+A part named as germanium (`Ge` or `germanium` as a word in its name, such as `Ge window`) is drawn with the violet-to-green sheen of a coated infrared window, which shifts as the model turns. It is for looks only, not an optical simulation.
+
 ### DXF drawings
 
 - **Files:** ASCII and binary DXF, from R12 on. Units come from `$INSUNITS` (a drawing without units is read as millimetres).

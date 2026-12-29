@@ -33,6 +33,8 @@ struct Inst {
     @location(5) r1: vec4<f32>,
     @location(6) r2: vec4<f32>,
     @location(7) id: u32,
+    // Coated optics: centre (mesh space) and radius (world) of the pattern, else 0.
+    @location(9) optic: vec4<f32>,
 };
 
 fn xform_point(i: Inst, p: vec3<f32>) -> vec3<f32> {
@@ -99,6 +101,8 @@ struct MeshOut {
     @location(1) nrm: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) flags: u32,
+    // Coated optics: centre (world) and radius of the pattern, else 0.
+    @location(4) @interpolate(flat) optic: vec4<f32>,
 };
 
 @vertex
@@ -109,6 +113,7 @@ fn vs_mesh(v: MeshIn, i: Inst) -> MeshOut {
     let w = xform_point(i, v.pos) + offset_of(id);
     o.world = w;
     o.nrm = xform_dir(i, v.nrm.xyz);
+    o.optic = vec4<f32>(xform_point(i, i.optic.xyz) + offset_of(id), i.optic.w);
     o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
     o.flags = f;
     if ((f & 1u) != 0u) {
@@ -117,6 +122,53 @@ fn vs_mesh(v: MeshIn, i: Inst) -> MeshOut {
         o.clip = fill_bias(g.view_proj * vec4<f32>(w, 1.0), v.nrm);
     }
     return o;
+}
+
+// The sheen of an anti-reflection coating on germanium: violet, through
+// lavender and sage green, to pale gold at the rim. Linear colours, as
+// differences from the coating's usual flat tint (#726398), so a part keeps
+// its own colour underneath; w is where along the sweep each one sits.
+const COATING = array<vec4<f32>, 9>(
+    vec4<f32>(-0.1260, -0.0892, -0.2094, 0.00), // #3A355B
+    vec4<f32>(-0.0707, -0.0600, -0.0945, 0.25), // #584881
+    vec4<f32>(0.0625, 0.0027, 0.0279, 0.41), // #84649E
+    vec4<f32>(0.1833, 0.2124, 0.2507, 0.56), // #A09DC6
+    vec4<f32>(0.1595, 0.2825, 0.1712, 0.67), // #9BABB9
+    vec4<f32>(0.0779, 0.2668, -0.0222, 0.79), // #88A893
+    vec4<f32>(0.2995, 0.2985, -0.0908, 0.90), // #B6AE82
+    vec4<f32>(0.2443, 0.0911, -0.1262, 0.98), // #AC8078
+    vec4<f32>(0.0740, 0.0054, -0.1295, 1.00), // #876577
+);
+
+fn coating(at: f32) -> vec3<f32> {
+    var stops = COATING;
+    var c = stops[0].rgb;
+    for (var k = 1; k < 9; k++) {
+        c = mix(c, stops[k].rgb, smoothstep(stops[k - 1].w, stops[k].w, at));
+    }
+    return c;
+}
+
+// A coated optic's colour. The pattern lies across the disc and slides with
+// the mirrored view direction, so it moves as the model turns.
+fn coated(base: vec3<f32>, in: MeshOut, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    // Axes on the glass: across, and up the slope (Y when it lies flat).
+    var up = vec3<f32>(0.0, 0.0, 1.0);
+    if (abs(n.z) > 0.99) { up = vec3<f32>(0.0, 1.0, 0.0); }
+    let right = normalize(cross(up, n));
+    let top = cross(n, right);
+    let d = (in.world - in.optic.xyz) / (2.0 * in.optic.w);
+    let r = reflect(-v, n);
+    let rx = dot(r, right);
+    let ry = dot(r, top);
+    let p = vec2<f32>(dot(d, right) - 0.275 + 0.205 * rx,
+                      0.85 * (dot(d, top) - 0.23 + 0.115 * ry));
+    let c = max(base + coating(length(p) + 0.13 * (1.0 - dot(n, v))), vec3<f32>(0.0));
+    // The curved edge of a softbox, mirrored in the glass.
+    let q = p + vec2<f32>(0.04, -0.35);
+    let e = dot(q, q) + 0.11 * rx + 0.08 * ry;
+    let glare = mix(mix(1.22, 0.71, smoothstep(0.0, 0.43, e)), 1.03, smoothstep(0.43, 0.465, e));
+    return c * glare;
 }
 
 fn shade(in: MeshOut) -> vec4<f32> {
@@ -146,6 +198,7 @@ fn shade(in: MeshOut) -> vec4<f32> {
     let hemi = 0.5 + 0.5 * dot(n, g.cam_up.xyz);
     let ambient = mix(0.22, 0.42, hemi);
     var base = in.color.rgb;
+    if (in.optic.w > 0.0) { base = coated(base, in, n, v); }
     if ((in.flags & 2u) != 0u) {
         base = mix(base, g.sel_color.rgb, g.params.w);
     } else if ((in.flags & 4u) != 0u) {
@@ -235,6 +288,7 @@ fn vs_ghost(v: MeshIn, i: Inst) -> MeshOut {
     let w = xform_point(i, v.pos) + offset_of(id);
     o.world = w;
     o.nrm = xform_dir(i, v.nrm.xyz);
+    o.optic = vec4<f32>(xform_point(i, i.optic.xyz) + offset_of(id), i.optic.w);
     o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
     o.flags = f;
     o.clip = ghost_clip(f, fill_bias(g.view_proj * vec4<f32>(w, 1.0), v.nrm));
