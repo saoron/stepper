@@ -48,7 +48,7 @@ file ──mmap──▶ reader (crates/step, crates/xt) ──▶ Model (B-rep 
 
 DXF takes a shorter path. `crates/dxf` reads the file and builds meshes directly: a drawing has no B-rep and no faces to tessellate. The loader turns its layers and block references into the same `Scene`.
 
-glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node tree, and the loader places the tree into the `Scene`. STL does the same through `crates/stl`.
+glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node tree, and the loader places the tree into the `Scene`. STL and Blender files do the same through `crates/stl` and `crates/blend`.
 
 - **STEP reader.**
   - The file is memory-mapped and the DATA section is split into chunks at record boundaries.
@@ -119,6 +119,21 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
   - ASCII text is cut after `endfacet` lines into pieces of about 1 MB, parsed in parallel and joined in order. Binary records are read in parallel.
   - Normals are computed from the vertices, since stored ones are often zero or wrong. Each triangle gets its own corners, so shading is flat.
   - Feature edges come from the same code as glTF's (`crates/kernel/src/edges.rs`), with the 30° limit for computed normals.
+- **Blender reader.**
+  - **Container.**
+    - A .blend file is a dump of Blender's memory: blocks tagged with their old addresses, and the "DNA", a description of every struct. Fields are read by name through the DNA, so one reader covers all versions.
+    - Blender compresses in independent zstd frames with a table of them at the end; they are decoded in parallel. Files from before 3.0 are gzipped.
+    - 5.0 changed the file header and widened the block headers. Both kinds are read.
+    - Addresses are unique only within one datablock, so pointers are looked up among its own blocks first.
+  - **Meshes.**
+    - Geometry is in arrays of structs (3.x), named layers (4.x) or named attributes (5.x).
+    - Face corners that share a vertex are joined across smooth edges (union-find), and each group gets one vertex with an angle-weighted normal. This gives Blender's own corner normals.
+    - Polygons can be concave: they are fanned when convex and ear-clipped otherwise.
+    - Feature edges come from the same code as glTF's.
+    - Objects with the same mesh and the same colours share one mesh.
+  - **Tree.**
+    - It follows the view layer. An object in several collections goes in the first one that shows it, and branches with nothing to draw are dropped.
+    - Hiding works on whole branches in the viewer, so a hidden object with visible children moves into a node of its own.
 - **Renderer.**
   - A part used once is transformed to world space and merged into one big draw. A part used two or more times is GPU-instanced, so 1,155 instances cost 149 draws.
   - Vertices are 28 bytes: position f32×3, normal snorm16×4, colour RGBA8, object id.
@@ -130,7 +145,12 @@ glTF takes the same short path. `crates/gltf` reads a GLB into meshes and a node
   - Drawing fills have a zero normal; the fragment shader shades those flat, and the selection and hover tints still apply.
     - Their draw order rides in the normal's w and becomes a tiny depth bias, so coplanar fills stack in file order with no z-fighting.
     - In orthographic the bias is in clip space; in perspective it is relative.
-  - Coated optics: a part whose name has the word `Ge` or `germanium` gets the sheen of an anti-reflection coating, since CAD files carry only a flat tint for it. The pattern's centre and radius are instance data, so these parts are always GPU-instanced, even when used once. The colours are offsets from the usual tint, so the part's own colour still counts.
+  - Coated glass: a part whose name has the word `Ge` or `germanium`, or whose Blender material is a glossy shader coloured by a ramp over the viewing angle.
+    - The fragment shader reflects the view ray and intersects it with up to 16 light cards (discs or rectangles, `crates/kernel/src/studio.rs`) in the globals. The result is the card's light times the coating's tint at that angle, through the Khronos PBR Neutral curve. No other lighting applies.
+    - The cards come from the .blend file, or are a built-in set sized to the glass. They turn about Z with the camera's right axis, and stand exactly as in the file when that axis is the file camera's.
+    - The glass is alpha-blended after the opaque parts, so the lens behind it shows. The blend has one alpha for all colours, so what shows through is dimmed but not tinted.
+    - A part's coating is an index in its instance data, so these parts are always GPU-instanced, even when used once.
+    - Animation is not played: cards stand where the file was saved.
   - Lines carry their own colour.
   - Hidden objects collapse in the vertex shaders, except in a ghost pass drawn last, which takes only hidden objects.
     - The ghost pass is alpha-blended and depth-tested against the visible parts, without writing depth.

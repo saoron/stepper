@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use std::sync::{Arc, OnceLock};
 use stepper_loader::Scene;
 use stepper_loader::stepper_kernel::mesh::{Mesh, Solid};
+use stepper_loader::stepper_kernel::studio::{Card, Coating};
 use wgpu::util::DeviceExt;
 
 pub const SAMPLES: u32 = 4;
@@ -20,6 +21,8 @@ const COUNT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const FLAG_HIDDEN: u32 = 1;
 pub const FLAG_SELECTED: u32 = 2;
 pub const FLAG_HOVER: u32 = 4;
+/// Leaves no ghost when hidden.
+pub const FLAG_NO_GHOST: u32 = 8;
 
 /// Lines count as hit within a square this many pixels wide.
 const PICK_LINE_PX: f32 = 9.0;
@@ -49,29 +52,26 @@ struct InstanceRaw {
     r1: [f32; 4],
     r2: [f32; 4],
     id: u32,
-    /// A coated optic: the centre (mesh space) and radius (world) of its
-    /// coating's colour pattern. Radius 0: an ordinary part.
-    optic: [f32; 4],
+    /// Coated glass: one more than its place in `Globals::coats`. 0: an
+    /// ordinary part.
+    coat: u32,
 }
 
 impl InstanceRaw {
-    fn new(m: &Mat4, id: u32, optic: [f32; 4]) -> Self {
-        // The radius is used in world space: glTF meshes are often in metres.
-        let scale = m.determinant().abs().cbrt();
-        let optic = [optic[0], optic[1], optic[2], optic[3] * scale];
+    fn new(m: &Mat4, id: u32, coat: u32) -> Self {
         let r = m.transpose();
         InstanceRaw {
             r0: r.x_axis.to_array(),
             r1: r.y_axis.to_array(),
             r2: r.z_axis.to_array(),
             id,
-            optic,
+            coat,
         }
     }
 }
 
 /// Whether a part's name says it is germanium, as in "Ge window": an
-/// infrared window or lens, drawn with the sheen of its coating. CAD files
+/// infrared window or lens, drawn as coated glass. CAD files
 /// carry only a flat colour for it. "GE" is left alone: that is a company.
 fn names_germanium(name: &str) -> bool {
     name.split(|c: char| !c.is_alphanumeric())
@@ -79,12 +79,16 @@ fn names_germanium(name: &str) -> bool {
 }
 
 fn is_optic(scene: &Scene, instance: usize) -> bool {
-    let node = scene.instances[instance].node as usize;
+    let i = &scene.instances[instance];
+    if scene.coatings.get(i.mesh as usize).is_some_and(|c| c.is_some()) {
+        return true;
+    }
+    let node = i.node as usize;
     scene.nodes.get(node).is_some_and(|n| names_germanium(&n.name))
 }
 
 /// Which meshes are drawn as GPU instances: those used more than once, and
-/// coated optics, whose pattern is per-instance data. The others are baked.
+/// coated optics, whose coating is per-instance data. The others are baked.
 fn shared_meshes(scene: &Scene) -> Vec<bool> {
     let mut uses = vec![0u32; scene.meshes.len()];
     for (ii, i) in scene.instances.iter().enumerate() {
@@ -93,18 +97,120 @@ fn shared_meshes(scene: &Scene) -> Vec<bool> {
     uses.iter().map(|n| *n > 1).collect()
 }
 
-/// Centre and radius of a coating's pattern on this mesh.
-fn pattern_of(m: &Mesh) -> [f32; 4] {
-    let Some((lo, hi)) = m.bounds() else {
-        return [0.0; 4];
-    };
-    let c = (Vec3::from_array(lo) + Vec3::from_array(hi)) * 0.5;
-    let r2 = m
-        .positions
-        .iter()
-        .map(|p| c.distance_squared(Vec3::from_array(*p)))
-        .fold(0.0, f32::max);
-    c.extend(r2.sqrt()).to_array()
+const MAX_COATS: usize = 6;
+const MAX_CARDS: usize = 16;
+
+/// `Coating` for the shader: eight tints, then what passes through.
+type CoatRaw = [[f32; 4]; 9];
+
+fn coat_raw(c: &Coating) -> CoatRaw {
+    let mut out = [[0.0; 4]; 9];
+    for (o, c) in out.iter_mut().zip(c.tint.iter().chain([&c.through])) {
+        o[..3].copy_from_slice(c);
+    }
+    out
+}
+
+/// What coated glass mirrors: the file's light cards, or a set of our own.
+struct Studio {
+    cards: Vec<Card>,
+    coats: [CoatRaw; MAX_COATS],
+    /// The cards stand as they do for a viewer whose right is this way. They
+    /// turn about `pivot` with the viewer, as if the model were on a
+    /// turntable: glass then catches the light from every side.
+    right: Vec3,
+    pivot: Vec3,
+}
+
+impl Studio {
+    /// Also gives each instance's place in the coats, plus one.
+    fn new(scene: &Scene) -> (Studio, Vec<u32>) {
+        let mut coats: Vec<Coating> = Vec::new();
+        let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+        let mut places = vec![0; scene.instances.len()];
+        for (ii, place) in places.iter_mut().enumerate() {
+            if !is_optic(scene, ii) {
+                continue;
+            }
+            let mesh = scene.instances[ii].mesh as usize;
+            let coat = scene.coatings.get(mesh).copied().flatten().unwrap_or_else(|| {
+                let c = scene.meshes[mesh].colors.first().copied().unwrap_or(0).to_le_bytes();
+                Coating::from_color([c[0], c[1], c[2]].map(|x| srgb_to_linear(x as f32 / 255.0)))
+            });
+            let at = coats.iter().position(|c| *c == coat).unwrap_or_else(|| {
+                coats.push(coat);
+                coats.len() - 1
+            });
+            *place = at.min(MAX_COATS - 1) as u32 + 1;
+            if let Some((a, b)) = scene.instance_bounds.get(ii) {
+                lo = lo.min(Vec3::from_array(*a));
+                hi = hi.max(Vec3::from_array(*b));
+            }
+        }
+        let mut raw = [[[0.0; 4]; 9]; MAX_COATS];
+        for (r, c) in raw.iter_mut().zip(&coats) {
+            *r = coat_raw(c);
+        }
+        let (pivot, radius) = if lo.x <= hi.x { ((lo + hi) * 0.5, (hi - lo).length() * 0.5) } else { (Vec3::ZERO, 1.0) };
+        let (cards, right) = if scene.cards.is_empty() {
+            (Self::cards(pivot, radius), Vec3::X)
+        } else {
+            let right = scene.camera.map(|c| Vec3::from_array(c.forward).cross(Vec3::from_array(c.up)));
+            (scene.cards.clone(), right.unwrap_or(Vec3::new(1.0, 1.0, 0.0)))
+        };
+        (Studio { cards, coats: raw, right, pivot }, places)
+    }
+
+    /// Round softboxes for a viewer in front: all round at about the height
+    /// of the model, with dark gaps, and overhead for glass that tilts up.
+    fn cards(center: Vec3, radius: f32) -> Vec<Card> {
+        // Degrees to the viewer's right and up; size.
+        [
+            (-52.0f32, 4.0f32, 0.85),
+            (47.0, 4.0, 0.80),
+            (-10.0, -16.0, 0.55),
+            (-108.0, 8.0, 0.75),
+            (102.0, 8.0, 0.75),
+            (155.0, 72.0, 0.95),
+            (-120.0, 42.0, 0.60),
+            (150.0, 24.0, 0.60),
+        ]
+            .map(|(side, up, size)| {
+                let (s, u) = (side.to_radians(), up.to_radians());
+                let d = Vec3::new(s.sin() * u.cos(), -s.cos() * u.cos(), u.sin());
+                let a = d.any_orthonormal_vector();
+                let light = if up > 20.0 { [1.42, 1.98, 2.16] } else { [1.85; 3] };
+                Card {
+                    center: (center + d * radius * 2.6).to_array(),
+                    u: (a * radius * size).to_array(),
+                    v: (d.cross(a) * radius * size).to_array(),
+                    round: true,
+                    light,
+                }
+            })
+            .to_vec()
+    }
+
+    /// The cards as `right` is the viewer's right, for the shader.
+    fn cards_for(&self, right: Vec3) -> [[[f32; 4]; 4]; MAX_CARDS] {
+        let (a, b) = (self.right, right);
+        let turn = (a.x * b.y - a.y * b.x).atan2(a.x * b.x + a.y * b.y);
+        let q = glam::Quat::from_rotation_z(if turn.is_finite() { turn } else { 0.0 });
+        let mut out = [[[0.0; 4]; 4]; MAX_CARDS];
+        for (o, c) in out.iter_mut().zip(&self.cards) {
+            let at = self.pivot + q * (Vec3::from_array(c.center) - self.pivot);
+            // Scaled so that a point's dot products with them are +-1 at the sides.
+            let axis = |v: [f32; 3]| q * Vec3::from_array(v) / Vec3::from_array(v).length_squared().max(1e-12);
+            let l = c.light;
+            *o = [
+                at.extend(if c.round { 1.0 } else { 2.0 }).to_array(),
+                axis(c.u).extend(0.0).to_array(),
+                axis(c.v).extend(0.0).to_array(),
+                [l[0], l[1], l[2], 0.0],
+            ];
+        }
+        out
+    }
 }
 
 #[repr(C)]
@@ -123,6 +229,9 @@ struct Globals {
     explode: [f32; 4],
     cut: [[f32; 4]; 3],
     lens: [f32; 4],
+    /// Centre (w: 0 none, 1 round, 2 rectangular), sides, light.
+    cards: [[[f32; 4]; 4]; MAX_CARDS],
+    coats: [CoatRaw; MAX_COATS],
 }
 
 #[derive(Clone, Debug)]
@@ -148,6 +257,7 @@ pub struct GpuModel {
     ibuf: wgpu::Buffer,
     lbuf: Option<wgpu::Buffer>,
     inst: wgpu::Buffer,
+    studio: Studio,
     /// Per vertex, for cut faces (see `Caps`); filled in after loading.
     caps: Arc<OnceLock<wgpu::Buffer>>,
     opaque: Vec<Draw>,
@@ -166,12 +276,13 @@ impl GpuModel {
     pub fn build(device: &wgpu::Device, scene: &Scene) -> GpuModel {
         let t0 = std::time::Instant::now();
         let shared = shared_meshes(scene);
+        let (studio, coats) = Studio::new(scene);
         let mut verts: Vec<Vertex> = Vec::new();
         let mut opaque_idx: Vec<u32> = Vec::new();
         let mut trans_idx: Vec<u32> = Vec::new();
         let mut lines: Vec<LineVertex> = Vec::new();
         let mut wires: Vec<LineVertex> = Vec::new();
-        let mut instances: Vec<InstanceRaw> = vec![InstanceRaw::new(&Mat4::IDENTITY, 0, [0.0; 4])];
+        let mut instances: Vec<InstanceRaw> = vec![InstanceRaw::new(&Mat4::IDENTITY, 0, 0)];
         let mut opaque = Vec::new();
         let mut transparent = Vec::new();
         let mut line_draws = Vec::new();
@@ -298,12 +409,11 @@ impl GpuModel {
             }
             let m = &scene.meshes[mi];
             let inst0 = instances.len() as u32;
-            let optic = pattern_of(m);
             for &ii in insts {
                 instances.push(InstanceRaw::new(
                     &scene.instances[ii].transform,
                     ii as u32 + 1,
-                    if is_optic(scene, ii) { optic } else { [0.0; 4] },
+                    coats[ii],
                 ));
             }
             let n = insts.len() as u32;
@@ -325,7 +435,12 @@ impl GpuModel {
                     }),
             );
             let (o0, t0) = (opaque_idx.len() as u32, trans_idx.len() as u32);
-            split(m, base, &mut opaque_idx, &mut trans_idx);
+            if insts.iter().all(|&ii| coats[ii] != 0) {
+                // Coated glass: parts behind it show through.
+                trans_idx.extend(m.indices.iter().map(|i| i + base));
+            } else {
+                split(m, base, &mut opaque_idx, &mut trans_idx);
+            }
             push_draw(&mut opaque, o0, opaque_idx.len() as u32, inst0, n);
             push_draw(&mut transparent, t0, trans_idx.len() as u32, inst0, n);
             if !m.lines.is_empty() {
@@ -408,6 +523,7 @@ impl GpuModel {
             ibuf,
             lbuf,
             inst,
+            studio,
             caps: Default::default(),
             opaque,
             transparent,
@@ -718,7 +834,7 @@ fn vertex_layouts() -> [wgpu::VertexBufferLayout<'static>; 3] {
         wgpu::vertex_attr_array![0 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
     // Location 8 is the cut faces' (see `CutPipelines`).
     const INST: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 9 => Float32x4
+        4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 9 => Uint32
     ];
     [
         wgpu::VertexBufferLayout {
@@ -1346,6 +1462,8 @@ impl Renderer {
                 let spacing = (at_target * 22.0).max(1e-9).log2().round().exp2();
                 [half * cam.aspect, half, spacing, pixel]
             },
+            cards: self.model.as_ref().map_or([[[0.0; 4]; 4]; MAX_CARDS], |m| m.studio.cards_for(right)),
+            coats: self.model.as_ref().map_or([[[0.0; 4]; 9]; MAX_COATS], |m| m.studio.coats),
         }
     }
 

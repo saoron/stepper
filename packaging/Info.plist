@@ -118,6 +118,23 @@
 				<string>STL</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Blender File</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.blenderfoundation.blender.file</string>
+			</array>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>blend</string>
+				<string>BLEND</string>
+			</array>
+		</dict>
 	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
@@ -204,6 +221,23 @@
 				<key>public.mime-type</key>
 				<array>
 					<string>model/gltf-binary</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.blenderfoundation.blender.file</string>
+			<key>UTTypeDescription</key>
+			<string>Blender File</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>blend</string>
 				</array>
 			</dict>
 		</dict>

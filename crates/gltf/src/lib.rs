@@ -27,7 +27,7 @@ use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use stepper_kernel::edges::feature_edges;
-use stepper_kernel::mesh::pack_rgba;
+use stepper_kernel::mesh::{pack_linear, pack_rgba};
 use stepper_kernel::{Mesh, TessOptions};
 
 pub use stepper_kernel;
@@ -252,24 +252,6 @@ impl Material {
         };
         Material { base, alpha }
     }
-}
-
-fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
-}
-
-/// A linear glTF colour as the packed sRGB the renderer takes.
-fn pack_linear(c: [f32; 4]) -> u32 {
-    pack_rgba([
-        linear_to_srgb(c[0]),
-        linear_to_srgb(c[1]),
-        linear_to_srgb(c[2]),
-        c[3],
-    ])
 }
 
 // ---------------------------------------------------------------------------

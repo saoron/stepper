@@ -5,6 +5,7 @@ pub mod curve;
 pub mod edges;
 pub mod mesh;
 pub mod nurbs;
+pub mod studio;
 pub mod surface;
 pub mod tess;
 

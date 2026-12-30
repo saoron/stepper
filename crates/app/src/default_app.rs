@@ -44,6 +44,9 @@ mod platform {
 
     /// The file types Stepper opens.
     const TYPES: [&str; 7] = [".step", ".stp", ".x_t", ".xmt_txt", ".dxf", ".glb", ".stl"];
+    /// Offered under "Open with", but not claimed: Blender's own files stay
+    /// with Blender when the user makes Stepper the default.
+    const ALSO: [&str; 1] = [".blend"];
     const CLASS: &str = r"Software\Classes\Stepper.Model";
     const COMMAND: &str = r"Software\Classes\Stepper.Model\shell\open\command";
     const ABOUT: &str = r"Software\Stepper\Capabilities";
@@ -118,6 +121,9 @@ mod platform {
         for t in TYPES {
             set(&format!(r"Software\Classes\{t}\OpenWithProgids"), "Stepper.Model", "")?;
             set(&format!(r"{ABOUT}\FileAssociations"), t, "Stepper.Model")?;
+        }
+        for t in ALSO {
+            set(&format!(r"Software\Classes\{t}\OpenWithProgids"), "Stepper.Model", "")?;
         }
         set(r"Software\RegisteredApplications", "Stepper", ABOUT)?;
         const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;

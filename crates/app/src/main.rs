@@ -1,4 +1,4 @@
-//! Stepper — a fast STEP / Parasolid / DXF / glTF / STL viewer for macOS and Windows.
+//! Stepper — a fast STEP / Parasolid / DXF / glTF / STL / Blender viewer for macOS and Windows.
 //!
 //! Architecture: winit window + wgpu (Metal / DirectX 12) renderer + egui
 //! overlay.
@@ -27,7 +27,7 @@ mod update;
 
 use camera::{Camera, View};
 use glam::{Vec2, Vec3};
-use render::{FLAG_HIDDEN, FLAG_HOVER, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style};
+use render::{FLAG_HIDDEN, FLAG_HOVER, FLAG_NO_GHOST, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -356,10 +356,10 @@ impl AppState {
         let file = rfd::FileDialog::new()
             .set_title("Open CAD file")
             .add_filter(
-                "CAD (STEP, Parasolid, DXF, GLB, STL)",
+                "CAD (STEP, Parasolid, DXF, GLB, STL, Blender)",
                 &[
                     "step", "stp", "STEP", "STP", "x_t", "X_T", "xmt_txt", "dxf", "DXF", "glb",
-                    "GLB", "stl", "STL",
+                    "GLB", "stl", "STL", "blend",
                 ],
             )
             .add_filter("All files", &["*"])
@@ -408,6 +408,11 @@ impl AppState {
                 for n in start_hidden {
                     self.apply_hidden(n, true);
                 }
+                if self.doc.as_ref().is_some_and(|d| d.scene.no_ghosts) {
+                    for f in self.flags.iter_mut().filter(|f| **f & FLAG_HIDDEN != 0) {
+                        *f |= FLAG_NO_GHOST;
+                    }
+                }
                 self.update_explode();
                 // Flat drawings open like a sheet: from the top, no perspective.
                 // A model after a drawing gets the user's projection back.
@@ -421,7 +426,12 @@ impl AppState {
                     if self.plan_view {
                         self.cam.ortho = self.ortho_before_plan;
                     }
-                    self.cam.set_view(View::Iso);
+                    // A file with a camera opens as that sees it.
+                    self.cam.fov_y = Camera::FOV_Y;
+                    match self.doc.as_ref().and_then(|d| d.scene.camera) {
+                        Some(shot) => self.cam.set_shot(&shot, Vec3::ZERO),
+                        None => self.cam.set_view(View::Iso),
+                    }
                 }
                 self.plan_view = plan;
                 self.sync_ghosts();

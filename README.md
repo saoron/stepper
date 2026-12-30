@@ -2,7 +2,7 @@
 
 # Stepper
 
-A very fast 3D viewer for macOS and Windows: open or drop a **STEP** (`.step`, `.stp`), **Parasolid** (`.x_t`), **glTF binary** (`.glb`) or **STL** (`.stl`) model, or a **DXF** drawing (`.dxf`), and see it in 3D. It is written in Rust, from the parser to the renderer (Metal on macOS, DirectX 12 on Windows).
+A very fast 3D viewer for macOS and Windows: open or drop a **STEP** (`.step`, `.stp`), **Parasolid** (`.x_t`), **glTF binary** (`.glb`), **STL** (`.stl`) or **Blender** (`.blend`) model, or a **DXF** drawing (`.dxf`), and see it in 3D. It is written in Rust, from the parser to the renderer (Metal on macOS, DirectX 12 on Windows).
 
 **[Download it](https://daisy.express/stepper/)**, or **[open a file online](https://daisy.express/stepper/online/)** without installing anything. Stepper is made by [DaisyAI](https://daisy.express/).
 
@@ -49,7 +49,7 @@ Browsers give it one thread, so an 84 MB STEP board loads in about 0.5 s there, 
 
 ### Releases
 
-GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Windows and macOS. It renders `testdata/stairs.step`, `testdata/drawing.dxf`, `testdata/assembly-meshopt.glb` and `testdata/solids-binary.stl` in the window, and the GLB through `stepper --mcp`, and keeps the screenshots. The macOS app is signed and notarized with the Developer ID in the repository secrets.
+GitHub Actions (`.github/workflows/build.yml`) builds and tests every push on Windows and macOS. It renders `testdata/stairs.step`, `testdata/drawing.dxf`, `testdata/assembly-meshopt.glb`, `testdata/solids-binary.stl` and `testdata/assembly-53.blend` in the window, and the GLB through `stepper --mcp`, and keeps the screenshots. The macOS app is signed and notarized with the Developer ID in the repository secrets.
 
 To release:
 
@@ -100,7 +100,13 @@ The download must match the checksum GitHub lists and, on macOS, be signed by th
 
 ### Germanium windows
 
-A part named as germanium (`Ge` or `germanium` as a word in its name, such as `Ge window`) is drawn with the violet-to-green sheen of a coated infrared window, which shifts as the model turns. It is for looks only, not an optical simulation.
+A part named as germanium (`Ge` or `germanium` as a word in its name, such as `Ge window`) is drawn as a coated infrared window in a photo studio: a tinted mirror that catches large round lights, near black where it catches none, with the lens faintly visible behind it. The glare moves across the glass as the model turns.
+
+- **Blender files** bring their own glare: the coating's colours from the glass material, and the light cards (flat objects with an Emission material) where the file has them. From the file's camera it is the glare of a Blender render.
+- **Other files** give only the part's colour. The coating is derived from it, and the lights are Stepper's own.
+- The lights turn with you as you orbit, as if the model stood on a turntable, so there is glare from every side.
+
+It is for looks only, not an optical simulation.
 
 ### DXF drawings
 
@@ -125,7 +131,7 @@ A part named as germanium (`Ge` or `germanium` as a word in its name, such as `G
   - `stepper-bench -v file.dxf` lists what a file holds that was not drawn.
 - **Text:** all text uses one built-in font, so widths can differ a little from the CAD program's SHX or TrueType fonts.
 
-Hidden parts stay in view as faint, see-through ghosts, most visible along their outline, so you can still see where they sit. They can't be picked. Press G (or the toolbar button) to make hidden parts disappear completely instead. A drawing's hidden layers always disappear.
+Hidden parts stay in view as faint, see-through ghosts, most visible along their outline, so you can still see where they sit. They can't be picked. Press G (or the toolbar button) to make hidden parts disappear completely instead. A drawing's hidden layers always disappear, and so does what a Blender file itself hides.
 
 ### glTF (GLB) models
 
@@ -149,6 +155,17 @@ Hidden parts stay in view as faint, see-through ghosts, most visible along their
 - **Drawn:** triangles, shaded flat. Facet colours in binary files are read in the Materialise Magics and VisCAM / SolidView layouts.
 - **Edges:** feature edges, as for glTF: open borders, and creases of more than about 30°.
 - **Damaged files:** facets that cannot be read are skipped, and a binary file that is cut short shows what it has. `stepper-bench -v file.stl` lists the warnings.
+
+### Blender models
+
+- **Files:** `.blend` files, compressed or not, tested with ones saved by Blender 3.4, 4.0, 4.3 and 5.3. Blender does not need to be installed.
+- **Units and axes:** the scene's unit scale gives millimetres. Blender is Z-up already.
+- **View:** the model opens from the direction and with the lens of the scene's camera, fitted to the window.
+- **Tree:** the collections and objects of the scene that was open when the file was saved, with children under their parents. Collection instances are placed.
+- **Drawn:** meshes, with Blender's smooth and flat faces, sharp edges and Auto Smooth. Each material gives one colour: its shader's base colour and alpha, or its viewport colour where a texture or a mix of shaders makes the colour.
+- **Hidden at first:** what is hidden or excluded in the file, objects shown only as wires or bounds, and objects set up only for rendering, such as backdrops and light cards: those with Camera, Diffuse, Glossy or Transmission switched off under Ray Visibility.
+- **Modifiers are not applied**, apart from Smooth by Angle: only Blender can run them. Apply them in Blender, or export a GLB, to see their result.
+- **Not drawn:** curves, text, hair, textures, custom normals, poses and objects linked from other files. `stepper-bench -v file.blend` lists what was left out.
 
 ## AI agents (MCP)
 
@@ -175,7 +192,7 @@ The tools:
 
 - **`inspect`**: the format, counts, overall size and warnings, and the assembly tree with each node's id, name, instance count and bounding box in millimetres. `filter` searches names; `node` and `depth` list one branch of a big tree.
 - **`render`**: PNG images, drawn as the viewer draws them, with the X/Y/Z triad.
-  - One image per view: `view`, or `views` for several in one call (`["front", "top", "iso"]`, or directions such as `[1, -1, 1]`).
+  - One image per view: `view`, or `views` for several in one call (`["front", "top", "iso"]`, or directions such as `[1, -1, 1]`). `camera` is the view of a Blender file's own camera.
   - `show_only`, `show`, `hide`, `highlight` and `frame` take node ids or names (whole names, any case, `*` and `?` as wildcards).
   - Hidden parts stay as ghosts unless `ghosts` is false. Also `explode`, `section`, `projection`, `edges`, `axes`, `width` and `height`.
   - `save_to` also writes the PNG to a file.
@@ -194,6 +211,7 @@ The server reads only the files it is asked for, and writes only `save_to` image
 | `crates/dxf` | DXF reader (ASCII and binary) and drawing builder: layers, blocks, hatches, text |
 | `crates/gltf` | GLB reader: node tree, materials, meshopt decoding |
 | `crates/stl` | STL reader (ASCII and binary): solids, facet colours |
+| `crates/blend` | Blender reader: collections, objects, meshes, material colours |
 | `crates/loader` | format detection, tessellation, scene flattening |
 | `crates/app` | the viewer (winit + wgpu on Metal / DirectX 12 + egui), and its MCP server (`stepper --mcp`) |
 | `crates/web` | the loaders as a WebAssembly module, for Stepper online |

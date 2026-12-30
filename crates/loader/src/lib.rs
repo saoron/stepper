@@ -8,6 +8,7 @@ use stepper_kernel::glam::{DMat4, DVec3, Mat4};
 use stepper_kernel::{Mesh, Model, TessOptions, TessStats, tessellate};
 
 pub use stepper_kernel;
+use stepper_kernel::studio::{Card, Coating, Shot};
 
 #[derive(Clone, Debug)]
 pub struct Instance {
@@ -57,6 +58,15 @@ pub struct Scene {
     pub instance_bounds: Vec<([f32; 3], [f32; 3])>,
     /// A flat drawing: best seen from the top, in parallel projection.
     pub plan: bool,
+    /// What the file hides leaves no ghost: in a Blender scene that is
+    /// mostly backdrops, lights and leftovers, not covers taken off.
+    pub no_ghosts: bool,
+    /// Per mesh, its coating if the file describes one. May be empty.
+    pub coatings: Vec<Option<Coating>>,
+    /// Light cards of the file, for reflections in coated glass.
+    pub cards: Vec<Card>,
+    /// The file's own view.
+    pub camera: Option<Shot>,
     pub stats: LoadStats,
 }
 
@@ -79,6 +89,7 @@ pub enum Format {
     Dxf,
     Gltf,
     Stl,
+    Blend,
 }
 
 pub fn detect(buf: &[u8], path: Option<&Path>) -> Option<Format> {
@@ -97,6 +108,9 @@ pub fn detect(buf: &[u8], path: Option<&Path>) -> Option<Format> {
     if stepper_stl::is_stl(buf) {
         return Some(Format::Stl);
     }
+    if stepper_blend::is_blend(buf) {
+        return Some(Format::Blend);
+    }
     let ext = path?.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "step" | "stp" | "p21" => Some(Format::Step),
@@ -104,6 +118,7 @@ pub fn detect(buf: &[u8], path: Option<&Path>) -> Option<Format> {
         "dxf" => Some(Format::Dxf),
         "glb" => Some(Format::Gltf),
         "stl" => Some(Format::Stl),
+        "blend" => Some(Format::Blend),
         _ => None,
     }
 }
@@ -124,7 +139,7 @@ pub fn load_path(path: &Path, opts: &TessOptions) -> Result<Scene, String> {
 pub fn load_bytes(buf: &[u8], path: Option<&Path>, opts: &TessOptions) -> Result<Scene, String> {
     let t0 = Instant::now();
     let fmt = detect(buf, path)
-        .ok_or("unrecognized file format (expected STEP, Parasolid X_T, DXF, GLB or STL)")?;
+        .ok_or("unrecognized file format (expected STEP, Parasolid X_T, DXF, GLB, STL or Blender)")?;
     let mut stats = LoadStats {
         bytes: buf.len(),
         ..Default::default()
@@ -173,6 +188,15 @@ pub fn load_bytes(buf: &[u8], path: Option<&Path>, opts: &TessOptions) -> Result
             let name = stem().unwrap_or_else(|| "Model".into());
             let s = stepper_stl::read(buf)?;
             let mut scene = stl_scene(s, name, &mut stats);
+            stats.total = t0.elapsed();
+            scene.stats = stats;
+            return Ok(scene);
+        }
+        Format::Blend => {
+            stats.format = "Blender";
+            let name = stem().unwrap_or_else(|| "Model".into());
+            let a = stepper_blend::read(buf, &name)?;
+            let mut scene = blend_scene(a, &mut stats);
             stats.total = t0.elapsed();
             scene.stats = stats;
             return Ok(scene);
@@ -339,6 +363,31 @@ fn gltf_scene(a: stepper_gltf::Asset, stats: &mut LoadStats) -> Scene {
         })
         .collect();
     placed_scene(a.meshes, a.roots, nodes, 1.0, stats)
+}
+
+/// A Blender scene; its transforms are already in mm.
+fn blend_scene(a: stepper_blend::Asset, stats: &mut LoadStats) -> Scene {
+    stats.parse = a.parse;
+    stats.build = a.build;
+    stats.entities = a.objects;
+    stats.warnings.extend(a.warnings);
+    let nodes = a
+        .nodes
+        .into_iter()
+        .map(|n| Placed {
+            name: n.name,
+            parent: n.parent,
+            children: n.children,
+            instances: n.instances,
+            hidden: n.hidden,
+        })
+        .collect();
+    let mut scene = placed_scene(a.meshes, vec![0], nodes, 1.0, stats);
+    scene.no_ghosts = true;
+    scene.coatings = a.coatings;
+    scene.cards = a.cards;
+    scene.camera = a.camera;
+    scene
 }
 
 /// An STL file as a scene, its units taken as mm. A single solid is one node

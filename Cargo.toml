@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/step", "crates/xt", "crates/dxf", "crates/gltf", "crates/stl", "crates/loader", "crates/app", "crates/cli", "crates/web"]
+members = ["crates/kernel", "crates/step", "crates/xt", "crates/dxf", "crates/gltf", "crates/stl", "crates/blend", "crates/loader", "crates/app", "crates/cli", "crates/web"]
 
 [workspace.package]
 version = "0.9.1"
@@ -14,6 +14,7 @@ stepper-xt = { path = "crates/xt" }
 stepper-dxf = { path = "crates/dxf" }
 stepper-gltf = { path = "crates/gltf" }
 stepper-stl = { path = "crates/stl" }
+stepper-blend = { path = "crates/blend" }
 stepper-loader = { path = "crates/loader" }
 glam = "0.34"
 rayon = "1.12"

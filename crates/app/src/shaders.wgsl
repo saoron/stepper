@@ -20,10 +20,23 @@ struct Globals {
     // xy: tangents of the half field of view (ortho: half extents), z: hatch
     // spacing, w: size of a pixel at distance 1 (ortho: anywhere)
     lens: vec4<f32>,
+    // Light cards that coated glass mirrors, and the coatings.
+    cards: array<Card, 16>,
+    coats: array<array<vec4<f32>, 9>, 6>,
+};
+
+struct Card {
+    // w: 0 none, 1 round, 2 rectangular.
+    center: vec4<f32>,
+    // Sides: dot products with them are 1 at the border.
+    u: vec4<f32>,
+    v: vec4<f32>,
+    light: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
-// Per-instance-id flags: bit0 hidden, bit1 selected, bit2 hovered.
+// Per-instance-id flags: bit0 hidden, bit1 selected, bit2 hovered,
+// bit3 no ghost.
 @group(0) @binding(1) var<storage, read> flags: array<u32>;
 // Per-instance-id explode offset (world units at explode = 1).
 @group(0) @binding(2) var<storage, read> offsets: array<vec4<f32>>;
@@ -33,8 +46,8 @@ struct Inst {
     @location(5) r1: vec4<f32>,
     @location(6) r2: vec4<f32>,
     @location(7) id: u32,
-    // Coated optics: centre (mesh space) and radius (world) of the pattern, else 0.
-    @location(9) optic: vec4<f32>,
+    // Coated glass: its place in g.coats, plus one. Else 0.
+    @location(9) coat: u32,
 };
 
 fn xform_point(i: Inst, p: vec3<f32>) -> vec3<f32> {
@@ -101,8 +114,7 @@ struct MeshOut {
     @location(1) nrm: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) flags: u32,
-    // Coated optics: centre (world) and radius of the pattern, else 0.
-    @location(4) @interpolate(flat) optic: vec4<f32>,
+    @location(4) @interpolate(flat) coat: u32,
 };
 
 @vertex
@@ -113,7 +125,7 @@ fn vs_mesh(v: MeshIn, i: Inst) -> MeshOut {
     let w = xform_point(i, v.pos) + offset_of(id);
     o.world = w;
     o.nrm = xform_dir(i, v.nrm.xyz);
-    o.optic = vec4<f32>(xform_point(i, i.optic.xyz) + offset_of(id), i.optic.w);
+    o.coat = i.coat;
     o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
     o.flags = f;
     if ((f & 1u) != 0u) {
@@ -124,51 +136,60 @@ fn vs_mesh(v: MeshIn, i: Inst) -> MeshOut {
     return o;
 }
 
-// The sheen of an anti-reflection coating on germanium: violet, through
-// lavender and sage green, to pale gold at the rim. Linear colours, as
-// differences from the coating's usual flat tint (#726398), so a part keeps
-// its own colour underneath; w is where along the sweep each one sits.
-const COATING = array<vec4<f32>, 9>(
-    vec4<f32>(-0.1260, -0.0892, -0.2094, 0.00), // #3A355B
-    vec4<f32>(-0.0707, -0.0600, -0.0945, 0.25), // #584881
-    vec4<f32>(0.0625, 0.0027, 0.0279, 0.41), // #84649E
-    vec4<f32>(0.1833, 0.2124, 0.2507, 0.56), // #A09DC6
-    vec4<f32>(0.1595, 0.2825, 0.1712, 0.67), // #9BABB9
-    vec4<f32>(0.0779, 0.2668, -0.0222, 0.79), // #88A893
-    vec4<f32>(0.2995, 0.2985, -0.0908, 0.90), // #B6AE82
-    vec4<f32>(0.2443, 0.0911, -0.1262, 0.98), // #AC8078
-    vec4<f32>(0.0740, 0.0054, -0.1295, 1.00), // #876577
-);
-
-fn coating(at: f32) -> vec3<f32> {
-    var stops = COATING;
-    var c = stops[0].rgb;
-    for (var k = 1; k < 9; k++) {
-        c = mix(c, stops[k].rgb, smoothstep(stops[k - 1].w, stops[k].w, at));
-    }
-    return c;
+// Highlights roll off to white without a shift in hue below them (Khronos
+// PBR Neutral, the view transform of product renders).
+fn neutral(color: vec3<f32>) -> vec3<f32> {
+    let x = min(color.r, min(color.g, color.b));
+    var c = color - vec3<f32>(select(0.04, x - 6.25 * x * x, x < 0.08));
+    let start = 0.8 - 0.04;
+    let peak = max(c.r, max(c.g, c.b));
+    if (peak < start) { return c; }
+    let d = 1.0 - start;
+    let to = 1.0 - d * d / (peak + d - start);
+    c = c * to / peak;
+    return mix(c, vec3<f32>(to), 1.0 - 1.0 / (0.15 * (peak - to) + 1.0));
 }
 
-// A coated optic's colour. The pattern lies across the disc and slides with
-// the mirrored view direction, so it moves as the model turns.
-fn coated(base: vec3<f32>, in: MeshOut, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
-    // Axes on the glass: across, and up the slope (Y when it lies flat).
-    var up = vec3<f32>(0.0, 0.0, 1.0);
-    if (abs(n.z) > 0.99) { up = vec3<f32>(0.0, 1.0, 0.0); }
-    let right = normalize(cross(up, n));
-    let top = cross(n, right);
-    let d = (in.world - in.optic.xyz) / (2.0 * in.optic.w);
+// Coated glass: a tinted mirror of the light cards, near black where it
+// mirrors none, with the parts behind it showing through.
+fn glass(in: MeshOut, n: vec3<f32>, v: vec3<f32>) -> vec4<f32> {
+    let facing = dot(n, v);
+    // Only the front is coated; the back of the pane is clear.
+    if (facing <= 0.0) { return vec4<f32>(0.0); }
     let r = reflect(-v, n);
-    let rx = dot(r, right);
-    let ry = dot(r, top);
-    let p = vec2<f32>(dot(d, right) - 0.275 + 0.205 * rx,
-                      0.85 * (dot(d, top) - 0.23 + 0.115 * ry));
-    let c = max(base + coating(length(p) + 0.13 * (1.0 - dot(n, v))), vec3<f32>(0.0));
-    // The curved edge of a softbox, mirrored in the glass.
-    let q = p + vec2<f32>(0.04, -0.35);
-    let e = dot(q, q) + 0.11 * rx + 0.08 * ry;
-    let glare = mix(mix(1.22, 0.71, smoothstep(0.0, 0.43, e)), 1.03, smoothstep(0.43, 0.465, e));
-    return c * glare;
+    var light = vec3<f32>(0.017, 0.019, 0.022);
+    var nearest = 1e30;
+    for (var k = 0u; k < 16u; k++) {
+        let c = g.cards[k];
+        if (c.center.w == 0.0) { break; }
+        let normal = cross(c.u.xyz, c.v.xyz);
+        let t = dot(c.center.xyz - in.world, normal) / dot(r, normal);
+        if (!(t > 0.0 && t < nearest)) { continue; }
+        let q = in.world + r * t - c.center.xyz;
+        let p = abs(vec2<f32>(dot(q, c.u.xyz), dot(q, c.v.xyz)));
+        let e = select(max(p.x, p.y), length(p), c.center.w == 1.0);
+        // The coating is not a perfect mirror: the border is a little soft.
+        let soft = 0.008 * t * length(c.u.xyz);
+        let hit = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, e);
+        if (hit > 0.0) {
+            light = mix(light, c.light.rgb, hit);
+            nearest = t;
+        }
+    }
+    var coat = g.coats[in.coat - 1u];
+    let at = (1.0 - facing) * 7.0;
+    let k = min(u32(at), 6u);
+    let tint = mix(coat[k].rgb, coat[k + 1u].rgb, at - f32(k));
+    var c = neutral(tint * light * 1.035);
+    // Light reaches what is behind through the pane, and comes back through it.
+    let through = dot(coat[8].rgb * coat[8].rgb, vec3<f32>(0.3333));
+    let a = clamp(max(1.0 - through, max(c.r, max(c.g, c.b))), 0.01, 1.0);
+    if ((in.flags & 2u) != 0u) {
+        c = mix(c, g.sel_color.rgb, g.params.w);
+    } else if ((in.flags & 4u) != 0u) {
+        c = mix(c, g.sel_color.rgb, 0.25);
+    }
+    return vec4<f32>(c / a, a);
 }
 
 fn shade(in: MeshOut) -> vec4<f32> {
@@ -189,6 +210,7 @@ fn shade(in: MeshOut) -> vec4<f32> {
     } else {
         v = normalize(g.cam_pos.xyz - in.world);
     }
+    if (in.coat != 0u) { return glass(in, n, v); }
     // Two-sided lighting: open shells and flipped faces still read correctly.
     if (dot(n, v) < 0.0) { n = -n; }
     let l = g.light_dir.xyz;
@@ -198,7 +220,6 @@ fn shade(in: MeshOut) -> vec4<f32> {
     let hemi = 0.5 + 0.5 * dot(n, g.cam_up.xyz);
     let ambient = mix(0.22, 0.42, hemi);
     var base = in.color.rgb;
-    if (in.optic.w > 0.0) { base = coated(base, in, n, v); }
     if ((in.flags & 2u) != 0u) {
         base = mix(base, g.sel_color.rgb, g.params.w);
     } else if ((in.flags & 4u) != 0u) {
@@ -273,10 +294,10 @@ fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
 // ---------------------------------------------------------------------------
 // Ghosts: hidden objects drawn faint and see-through, most opaque along
 // their outline, so what was hidden stays in view as a contour. Only hidden
-// objects pass; everything else collapses.
+// objects that may leave a ghost pass; everything else collapses.
 
 fn ghost_clip(f: u32, c: vec4<f32>) -> vec4<f32> {
-    if ((f & 1u) == 0u) { return vec4<f32>(0.0, 0.0, -2.0, 1.0); }
+    if ((f & 9u) != 1u) { return vec4<f32>(0.0, 0.0, -2.0, 1.0); }
     return c;
 }
 
@@ -288,7 +309,7 @@ fn vs_ghost(v: MeshIn, i: Inst) -> MeshOut {
     let w = xform_point(i, v.pos) + offset_of(id);
     o.world = w;
     o.nrm = xform_dir(i, v.nrm.xyz);
-    o.optic = vec4<f32>(xform_point(i, i.optic.xyz) + offset_of(id), i.optic.w);
+    o.coat = i.coat;
     o.color = vec4<f32>(srgb_to_linear(v.color.rgb), v.color.a);
     o.flags = f;
     o.clip = ghost_clip(f, fill_bias(g.view_proj * vec4<f32>(w, 1.0), v.nrm));

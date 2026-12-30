@@ -3,6 +3,7 @@
 //! precision across assemblies that span microns to metres.
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use stepper_loader::stepper_kernel::studio::Shot;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -24,7 +25,7 @@ impl Default for Camera {
             target: Vec3::ZERO,
             rot: Quat::IDENTITY,
             dist: 100.0,
-            fov_y: 30f32.to_radians(),
+            fov_y: Self::FOV_Y,
             ortho: false,
             aspect: 1.0,
             scene_radius: 50.0,
@@ -92,6 +93,18 @@ impl Camera {
         let x = up.cross(z).normalize();
         let y = z.cross(x);
         self.rot = Quat::from_mat3(&glam::Mat3::from_cols(x, y, z));
+    }
+
+    pub const FOV_Y: f32 = 30.0 * std::f32::consts::PI / 180.0;
+
+    /// Take a file's own view, from where it stands. `center` is what the
+    /// camera then turns about.
+    pub fn set_shot(&mut self, s: &Shot, center: Vec3) {
+        let (eye, fwd) = (Vec3::from_array(s.eye), Vec3::from_array(s.forward));
+        self.look_along(fwd, Vec3::from_array(s.up));
+        self.fov_y = s.fov_y.unwrap_or(Self::FOV_Y);
+        self.dist = (center - eye).dot(fwd).max(1e-3);
+        self.target = eye + fwd * self.dist;
     }
 
     /// Look at the scene from direction `dir` (world, from the target toward

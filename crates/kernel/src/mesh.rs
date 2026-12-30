@@ -301,6 +301,18 @@ pub fn pack_rgba(c: Rgba) -> u32 {
     b(c[0]) | (b(c[1]) << 8) | (b(c[2]) << 16) | (b(c[3]) << 24)
 }
 
+/// A linear colour (glTF, Blender) as the packed sRGB of `Mesh::colors`.
+pub fn pack_linear(c: Rgba) -> u32 {
+    let srgb = |c: f32| {
+        if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    pack_rgba([srgb(c[0]), srgb(c[1]), srgb(c[2]), c[3]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Mesh, Solid};

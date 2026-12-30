@@ -8,7 +8,7 @@
 use super::json::{J, base64, obj, one_line};
 use crate::camera::{Camera, View};
 use crate::section::{AXES, Section};
-use crate::render::{Caps, FLAG_HIDDEN, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style, encode_png};
+use crate::render::{Caps, FLAG_HIDDEN, FLAG_NO_GHOST, FLAG_SELECTED, Gpu, GpuModel, Renderer, Style, encode_png};
 use glam::{Vec2, Vec3};
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ const TOOLS: &str = r#"[
 {
 "name": "inspect",
 "title": "Inspect a CAD file",
-"description": "Load a STEP (.step, .stp), Parasolid (.x_t), DXF (.dxf), binary glTF (.glb) or STL (.stl) file and describe it: format, counts, overall size, warnings, and the assembly tree with each node's id, name, instance count and bounding box. Units are millimetres, Z up. Files stay loaded, so repeat calls are instant; a file changed on disk is reloaded. For a big tree, list one branch with node and depth, or search names with filter. Node ids and names are the selectors render and pick take.",
+"description": "Load a STEP (.step, .stp), Parasolid (.x_t), DXF (.dxf), binary glTF (.glb), STL (.stl) or Blender (.blend) file and describe it: format, counts, overall size, warnings, and the assembly tree with each node's id, name, instance count and bounding box. Units are millimetres, Z up. Files stay loaded, so repeat calls are instant; a file changed on disk is reloaded. For a big tree, list one branch with node and depth, or search names with filter. Node ids and names are the selectors render and pick take.",
 "inputSchema": {
 "type": "object",
 "properties": {
@@ -45,13 +45,13 @@ const TOOLS: &str = r#"[
 {
 "name": "render",
 "title": "Render views of a CAD file",
-"description": "Render a CAD file (STEP, Parasolid, DXF, GLB or STL) to PNG images the way Stepper's viewer draws it: shaded, with edges, millimetres, Z up, an X/Y/Z triad in the lower-left corner. Each view is fitted to what is shown, or to frame. Hidden parts stay as faint see-through ghosts unless ghosts is false; parts the file itself hides start hidden. Selectors (show_only, show, hide, highlight, frame) are node ids from inspect, or names: case-insensitive, the whole name, with * and ? as wildcards. Ask for several views at once with views. The text result gives each image's view direction and screen axes, and lists selectors that matched nothing. Use pick afterwards to name what is at a pixel.",
+"description": "Render a CAD file (STEP, Parasolid, DXF, GLB, STL or Blender) to PNG images the way Stepper's viewer draws it: shaded, with edges, millimetres, Z up, an X/Y/Z triad in the lower-left corner. Each view is fitted to what is shown, or to frame. Hidden parts stay as faint see-through ghosts unless ghosts is false; parts the file itself hides start hidden. Selectors (show_only, show, hide, highlight, frame) are node ids from inspect, or names: case-insensitive, the whole name, with * and ? as wildcards. Ask for several views at once with views. The text result gives each image's view direction and screen axes, and lists selectors that matched nothing. Use pick afterwards to name what is at a pixel.",
 "inputSchema": {
 "type": "object",
 "properties": {
 "file": {"type": "string", "description": "Path of the file: absolute, or relative to the server's working directory."},
-"view": {"description": "iso, front, back, left, right, top or bottom, or a direction [x, y, z] from the model toward the camera, e.g. [1, -1, 1]. Default iso (top for a flat drawing).", "anyOf": [{"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom"]}, {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]},
-"views": {"type": "array", "minItems": 1, "maxItems": 8, "description": "Several views, one image each, e.g. [\"front\", \"top\", \"right\", \"iso\"]; items as in view. Replaces view.", "items": {"anyOf": [{"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom"]}, {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]}},
+"view": {"description": "iso, front, back, left, right, top or bottom, camera for the view of a Blender file's own camera (not refitted), or a direction [x, y, z] from the model toward the camera, e.g. [1, -1, 1]. Default iso (top for a flat drawing).", "anyOf": [{"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom", "camera"]}, {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]},
+"views": {"type": "array", "minItems": 1, "maxItems": 8, "description": "Several views, one image each, e.g. [\"front\", \"top\", \"right\", \"iso\"]; items as in view. Replaces view.", "items": {"anyOf": [{"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom", "camera"]}, {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]}},
 "projection": {"type": "string", "enum": ["perspective", "ortho"], "description": "Default perspective (ortho for a flat drawing)."},
 "width": {"type": "integer", "minimum": 64, "maximum": 4096, "description": "Image width in pixels (default 1024)."},
 "height": {"type": "integer", "minimum": 64, "maximum": 4096, "description": "Image height in pixels (default 768)."},
@@ -393,6 +393,7 @@ impl Tools {
         {
             let _ = caps.join();
         }
+        let file_view = m.scene.camera;
         gpu.resize(width, height);
         renderer.model = m.gpu.take();
         renderer.set_flags(gpu, &vis.flags);
@@ -413,11 +414,20 @@ impl Tools {
             match dir {
                 ViewDir::Named(v) => cam.set_view(*v),
                 ViewDir::From(d) => cam.view_from(*d),
+                ViewDir::File => {
+                    let Some(shot) = &file_view else {
+                        failed = Some("the file has no camera: use another view");
+                        break;
+                    };
+                    cam.set_shot(shot, (lo + hi) * 0.5);
+                }
             }
             // Fill the image with a margin, as the viewer does.
             let margin = 0.06 * width.min(height) as f32;
             let (mx, my) = (2.0 * margin / width as f32, 2.0 * margin / height as f32);
-            cam.fit(lo, hi, [-1.0 + mx, -1.0 + my, 1.0 - mx, 1.0 - my]);
+            if !matches!(dir, ViewDir::File) {
+                cam.fit(lo, hi, [-1.0 + mx, -1.0 + my, 1.0 - mx, 1.0 - my]);
+            }
             cam.scene_radius = cam.scene_radius.max(full + spread);
             let mut overlay = axes.then(|| triad(&self.egui, width, height, &cam));
             let rgba = renderer.snapshot(
@@ -626,7 +636,7 @@ impl Args<'_, '_> {
         let v = self.get("file").or_else(|| self.get("path"));
         match v.and_then(|v| v.as_str()) {
             Some(s) if !s.trim().is_empty() => Ok(s.into_owned()),
-            _ => Err("file is required: the path of a STEP, Parasolid, DXF, GLB or STL file".into()),
+            _ => Err("file is required: the path of a STEP, Parasolid, DXF, GLB, STL or Blender file".into()),
         }
     }
 
@@ -709,6 +719,8 @@ impl Args<'_, '_> {
 }
 
 enum ViewDir {
+    /// The file's own camera.
+    File,
     Named(View),
     From(Vec3),
 }
@@ -727,6 +739,9 @@ fn view_label(v: View) -> &'static str {
 
 fn parse_view(v: &Value) -> Result<(String, ViewDir), String> {
     if let Some(s) = v.as_str() {
+        if s.trim().eq_ignore_ascii_case("camera") {
+            return Ok(("camera view".into(), ViewDir::File));
+        }
         let view = match s.trim().to_ascii_lowercase().as_str() {
             "iso" | "isometric" => View::Iso,
             "front" => View::Front,
@@ -737,7 +752,7 @@ fn parse_view(v: &Value) -> Result<(String, ViewDir), String> {
             "bottom" => View::Bottom,
             _ => {
                 return Err(format!(
-                    "Unknown view {s:?}: use iso, front, back, left, right, top, bottom or [x, y, z]"
+                    "Unknown view {s:?}: use iso, front, back, left, right, top, bottom, camera or [x, y, z]"
                 ));
             }
         };
@@ -800,6 +815,9 @@ impl Visibility {
             .filter(|&n| scene.nodes[n as usize].hidden)
             .collect();
         set(&mut flags, &file_hidden, FLAG_HIDDEN, true);
+        if scene.no_ghosts {
+            set(&mut flags, &file_hidden, FLAG_NO_GHOST, true);
+        }
         if let Some(only) = &show_only {
             for f in &mut flags[1..] {
                 *f |= FLAG_HIDDEN;
