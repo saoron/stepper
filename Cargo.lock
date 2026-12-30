@@ -2833,7 +2833,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stepper"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "stepper-blend"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "flate2",
  "glam",
@@ -2868,7 +2868,7 @@ dependencies = [
 
 [[package]]
 name = "stepper-cli"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "glam",
  "stepper-loader",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "stepper-dxf"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "epaint_default_fonts",
  "glam",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "stepper-gltf"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "glam",
  "rayon",
@@ -2900,7 +2900,7 @@ dependencies = [
 
 [[package]]
 name = "stepper-kernel"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "glam",
  "rayon",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "stepper-loader"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "glam",
  "memmap2",
@@ -2926,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "stepper-step"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "memchr",
  "memmap2",
@@ -2937,7 +2937,7 @@ dependencies = [
 
 [[package]]
 name = "stepper-stl"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "memchr",
  "rayon",
@@ -2946,14 +2946,14 @@ dependencies = [
 
 [[package]]
 name = "stepper-web"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "stepper-loader",
 ]
 
 [[package]]
 name = "stepper-xt"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "glam",
  "memchr",
